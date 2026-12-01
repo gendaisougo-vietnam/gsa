@@ -6279,6 +6279,7 @@ function renderMonthOverview(ci) {
     <div class="card-hd">
       <span class="card-hd-title">${activeSection==='vn'?'📅 Lịch công việc nhân sự':'担当者別工程表 <span style="font-size:10px;font-weight:500;opacity:.65;letter-spacing:.04em">Tantōsha-betsu Kōteihyō</span>'}</span>
       <span style="flex:1"></span>
+      ${_schedSortBtnHtml('margin-right:6px;')}
       <button id="ganttDoneToggle" class="btn btn-sm" style="background:#eef3fb;color:#1F3864;border:1px solid #b3c6e6;font-size:11px;padding:3px 10px;margin-right:6px" onclick="_toggleGanttDone()" title="Mặc định chỉ hiện hạng mục còn lịch UP sắp tới. Bấm để xem lại cả hạng mục đã UP xong.">${window._ganttShowDone?'🙈 Ẩn đã UP':'👁 Hiện cả đã UP'}</button>
       <button class="btn btn-sm" style="background:#dcfce7;color:#15803d;border:1px solid #86efac;font-size:11px;padding:3px 10px" onclick="_scrollGanttToToday('gantt-today-month')" title="Cuộn đến cột ngày hôm nay">📍 Hôm nay</button>
     </div>
@@ -6757,7 +6758,7 @@ function renderMonthGantt(pjs) {
   const _sepRow = '<tr><td colspan="'+((_showOTcol?3:2)+allDaysStr.length)+'" style="border-top:3px solid #9aa3b2;height:7px;padding:0;background:#eef0f4"></td></tr>';
   const staffRows = sortedStaff.map(staff => {
     const _sep = _teamBreaks.has(staff) ? _sepRow : '';  // vạch phân cách đầu nhóm
-    const tasks = staffMap[staff]||[];
+    const tasks = window._schedSortByUp ? (staffMap[staff]||[]).slice().sort(_cmpByUp) : (staffMap[staff]||[]);
 
     const activeLeaveList = getStaffLeaves(staff).filter(l=>{
       const lt=l.to||l.from; return lt>=todayStr;
@@ -8536,7 +8537,7 @@ function renderProjectDetail(ci, p) {
 
   <!-- STAFF SCHEDULE -->
   <div class="card" id="staffSched-${p.id}">
-    <div class="card-hd"><span class="card-hd-title">📅 Lịch nhân sự cả phòng <span style="font-size:10px;font-weight:400;opacity:.7">— ai đang bận / rảnh để phân việc (chỉ lịch chờ UP & dự kiến)</span></span></div>
+    <div class="card-hd"><span class="card-hd-title">📅 Lịch nhân sự cả phòng <span style="font-size:10px;font-weight:400;opacity:.7">— ai đang bận / rảnh để phân việc (chỉ lịch chờ UP & dự kiến)</span></span><span style="flex:1"></span>${_schedSortBtnHtml()}</div>
     <div class="card-body" style="padding:0">
       ${renderStaffSchedule(p)}
     </div>
@@ -10870,7 +10871,14 @@ function renderGroups(p) {
 }
 
 /* Staff schedule - 5-week Gantt calendar (start Mon of current week) */
+// Khoá nhận dạng 1 công trình xuyên tháng: id mỗi tháng khác nhau nhưng tên được đồng bộ (mục 7.2)
+function _ssPjKey(pp){
+  var a = String((pp && pp.nameJP) || '').trim(), b = String((pp && pp.nameVN) || '').trim();
+  return (a || b) ? a + '|' + b : '';
+}
 function renderStaffSchedule(p) {
+  const _curKey = _ssPjKey(p), _curId = p && p.id;
+  const _isCur = function(r){ return !!r && (r._pjId === _curId || (!!_curKey && r._pjKey === _curKey)); };
   // Build date range: 5 weeks (35 days) starting from Monday of current week
   const today = new Date();
   today.setHours(0,0,0,0);
@@ -10922,7 +10930,8 @@ function renderStaffSchedule(p) {
           if(r.doneAt) return;                // BỎ việc đã UP (không hiển thị nữa)
           if(r.isCarryRef) return;
           if(_seenRowSS[r.id]) return; _seenRowSS[r.id]=1;
-          allTasks.push(Object.assign({}, r, { pjName:(pp.nameVN||pp.nameJP||''), groupName:(g.type||'—') }));
+          allTasks.push(Object.assign({}, r, { pjName:(pp.nameVN||pp.nameJP||''), groupName:(g.type||'—'),
+            _pjId: pp.id, _pjKey: _ssPjKey(pp) }));
         });
       });
     });
@@ -10999,9 +11008,10 @@ function renderStaffSchedule(p) {
 
   // ── Mỗi HẠNG MỤC = 1 hàng riêng; nhóm CHA-CON theo công trình; hover sáng dòng + khối nhân sự ──
   function buildStaffTbody(staff, isFree) {
-    const tasks = (staffMap[staff]||[]).slice().sort(function(a,b){
+    const tasks = (staffMap[staff]||[]).slice().sort(window._schedSortByUp ? _cmpByUp : function(a,b){
       return String(a.pjName||'').localeCompare(String(b.pjName||'')) || String(a.dateFrom||a.dateTo||'').localeCompare(String(b.dateFrom||b.dateTo||''));
     });
+    const _hasCur = tasks.some(_isCur);   // nhân sự này có làm hạng mục của dự án đang xem
     const leaves = getStaffLeaves(staff);
     function isOnLeaveDay(dk){ return leaves.some(l=>{ const lf=l.from||l.to, lt=l.to||l.from; return lf&&lt&&lf<=dk&&lt>=dk; }); }
     const _statusBadge = isFree
@@ -11010,8 +11020,9 @@ function renderStaffSchedule(p) {
     const activeLeaveList = leaves.filter(l=>{ const lt=l.to||l.from; return lt>=todayStr; });
     const leaveInfo = activeLeaveList.map(l=>`<div style="font-size:9px;color:#e74c3c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">● Nghỉ ${l.from||'?'}${l.to&&l.to!==l.from?'→'+l.to:''}</div>`).join('');
     const nRows = Math.max(tasks.length, 1);
-    const nameCell = `<td rowspan="${nRows}" style="background:var(--gray1);padding:5px 8px;min-width:90px;border-right:1px solid var(--gray2);vertical-align:top">
+    const nameCell = `<td rowspan="${nRows}" class="${_hasCur?'ss-hl-name':''}" style="background:var(--gray1);padding:5px 8px;min-width:90px;border-right:1px solid var(--gray2);vertical-align:top">
         <div class="grp-name-text" style="font-weight:700;font-size:13px;color:var(--navy);display:flex;align-items:center;gap:5px;flex-wrap:wrap">${staff} ${_statusBadge}</div>
+        ${_hasCur?'<div class="ss-hl-tag">✦ làm dự án này</div>':''}
         ${leaveInfo}
       </td>`;
 
@@ -11034,9 +11045,10 @@ function renderStaffSchedule(p) {
         if(from && to && from<=dk && to>=dk){
           const isStart = dk===from, isEnd = dk===to;
           const L = isStart?'2px':'-1px', R = isEnd?'2px':'-1px';
+          const _glow = _isCur(r) ? `box-shadow:0 0 6px 1px ${barColor};` : '';
           inner += r.tentative
-            ? `<div style="position:absolute;top:70%;transform:translateY(-50%);left:${L};right:${R};height:5px;border-top:1.2px dashed ${barColor};border-bottom:1.2px dashed ${barColor};z-index:5"></div>`
-            : `<div style="position:absolute;top:70%;transform:translateY(-50%);left:${L};right:${R};height:${GANTT_BAR_H}px;background:${barColor};z-index:5"></div>`;
+            ? `<div style="position:absolute;top:70%;transform:translateY(-50%);left:${L};right:${R};height:5px;border-top:1.2px dashed ${barColor};border-bottom:1.2px dashed ${barColor};z-index:5;${_glow}"></div>`
+            : `<div style="position:absolute;top:70%;transform:translateY(-50%);left:${L};right:${R};height:${_isCur(r)?GANTT_BAR_H+1:GANTT_BAR_H}px;background:${barColor};z-index:5;${_glow}"></div>`;
         }
         if(dk===r.dateTo){
           const lt2 = (typeof _upTypeLabel==='function') ? _upTypeLabel(r) : (isNew?'作成':'修正');
@@ -11063,8 +11075,8 @@ function renderStaffSchedule(p) {
       const showPj = (r.pjName||'') !== prevPj; prevPj = r.pjName||'';
       const overdue = r.dateTo && r.dateTo<todayStr && !r.tentative;
       const label = `${showPj?`<div style="font-weight:700;font-size:9.5px;color:var(--navy);white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${x(r.pjName||'')}">${x(r.pjName||'—')}</div>`:''}
-        <div style="padding-left:9px;font-size:9px;color:${overdue?'#e74c3c':'#7a869c'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${x(r.groupName)}">└ ${x(r.groupName)}${r.tentative?' <span style=\"color:#7c3aed\">✎</span>':''}${overdue?' <b>!</b>':''}</div>`;
-      return `<tr class="sst">${ti===0?nameCell:''}<td style="padding:1px 6px;min-width:130px;max-width:190px;border-right:1px solid var(--gray2);vertical-align:middle">${label}</td>${dayCellsFor(r)}</tr>`;
+        <div style="padding-left:9px;font-size:9px;color:${overdue?'#e74c3c':'#7a869c'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${x(r.groupName)}">└ ${x(r.groupName)}${r.tentative?' <span style=\"color:#7c3aed\">✎</span>':''}${overdue?' <b>!</b>':''}${window._schedSortByUp && r.dateTo ? ` <span class="ss-up-chip">UP ${String(r.dateTo).slice(8,10)}/${String(r.dateTo).slice(5,7)}</span>` : ''}</div>`;
+      return `<tr class="sst${_isCur(r)?' ss-hl':''}">${ti===0?nameCell:''}<td class="ss-lbl" style="padding:1px 6px;min-width:130px;max-width:190px;border-right:1px solid var(--gray2);vertical-align:middle">${label}</td>${dayCellsFor(r)}</tr>`;
     }).join('');
     return `<tbody class="ss-grp">${trs}</tbody>`;
   }
@@ -11084,6 +11096,14 @@ function renderStaffSchedule(p) {
     .ss-grp:hover td{ background-image:linear-gradient(rgba(255,192,0,.06),rgba(255,192,0,.06)); }
     .ss-grp tr.sst:hover td{ background-image:linear-gradient(rgba(255,192,0,.17),rgba(255,192,0,.17)); }
     .ss-grp tr.sst td{ border-bottom:1px solid rgba(128,140,160,.12); }
+    /* ✦ Hạng mục của DỰ ÁN ĐANG XEM: nền vàng nhạt + vạch trái + chữ đậm, thanh lịch có viền sáng */
+    .ss-grp tr.sst.ss-hl td{ background-image:linear-gradient(rgba(255,196,0,.13),rgba(255,196,0,.13)); }
+    .ss-grp tr.sst.ss-hl:hover td{ background-image:linear-gradient(rgba(255,196,0,.24),rgba(255,196,0,.24)); }
+    .ss-grp tr.sst.ss-hl td.ss-lbl{ box-shadow:inset 3px 0 0 var(--gold,#c9a227); }
+    .ss-grp tr.sst.ss-hl td.ss-lbl div{ color:var(--gold,#b8860b) !important; font-weight:800; }
+    .ss-grp td.ss-hl-name{ box-shadow:inset 3px 0 0 var(--gold,#c9a227); background-image:linear-gradient(rgba(255,196,0,.10),rgba(255,196,0,.10)); }
+    .ss-hl-tag{ font-size:8.5px;font-weight:800;color:var(--gold,#b8860b);margin-top:2px;white-space:nowrap }
+    .ss-up-chip{ font-size:8px;font-weight:700;color:#64748b;background:rgba(100,116,139,.14);border-radius:3px;padding:0 3px;margin-left:3px }
   </style>
   <div style="overflow-x:auto">
   <table class="detail-tl" style="width:100%;border-collapse:collapse;font-size:11px;min-width:980px">
@@ -11111,8 +11131,45 @@ function renderStaffSchedule(p) {
     <span style="display:flex;align-items:center;gap:4px"><span style="width:12px;height:2px;background:#d4900a;display:inline-block"></span> Sửa lại</span>
     <span style="display:flex;align-items:center;gap:4px"><span style="width:12px;height:5px;border-top:1.2px dashed #d4900a;border-bottom:1.2px dashed #d4900a;display:inline-block;box-sizing:border-box"></span> Dự kiến</span>
     <span style="display:flex;align-items:center;gap:4px"><span style="color:#e74c3c">!</span> Quá hạn</span>
+    <span style="display:flex;align-items:center;gap:4px"><span style="width:12px;height:9px;background:rgba(255,196,0,.35);box-shadow:inset 3px 0 0 var(--gold,#c9a227);display:inline-block"></span> Hạng mục của dự án đang xem</span>
     <span style="margin-left:auto;font-style:italic">Di chuột: sáng dòng hạng mục + cả khối nhân sự</span>
   </div>`;
+}
+
+// ── XẾP THEO NGÀY UP cho các bảng lịch nhân sự (担当者別工程表 + Lịch nhân sự cả phòng) ──
+// Mặc định TẮT (giữ thứ tự cũ). Bật = mỗi nhân sự: hạng mục UP sớm nhất lên trên -> nhìn là biết
+// hôm nay làm gì, mai làm gì. Chỉ giữ trong phiên (F5 là về mặc định).
+window._schedSortByUp = !!window._schedSortByUp;
+function _upSortKey(r){ return String(r.dateTo || r.dateFrom || '9999-12-31') + 'T' + String(r.upTime || '23:59').slice(0, 5); }
+function _cmpByUp(a, b){
+  var ka = _upSortKey(a), kb = _upSortKey(b);
+  if (ka !== kb) return ka < kb ? -1 : 1;
+  return String(a.pjName || '').localeCompare(String(b.pjName || '')) || String(a.groupName || '').localeCompare(String(b.groupName || ''));
+}
+function _schedSortBtnHtml(extraStyle){
+  var on = !!window._schedSortByUp;
+  return '<button class="btn btn-sm sched-sort-btn" data-x="' + (extraStyle || '') + '" onclick="_toggleSchedSort()" '
+    + 'title="' + (on ? 'Đang xếp theo ngày UP — bấm để về thứ tự mặc định' : 'Xếp hạng mục theo ngày UP: UP sớm nhất lên trên') + '" '
+    + 'style="font-size:11px;padding:3px 10px;white-space:nowrap;' + (extraStyle || '')
+    + (on ? 'background:var(--gold,#c9a227);color:#1F3864;border:1px solid var(--gold,#c9a227);font-weight:700'
+          : 'background:#eef3fb;color:#1F3864;border:1px solid #b3c6e6') + '">'
+    + (on ? '↺ Thứ tự mặc định' : '↕ Xếp theo ngày UP') + '</button>';
+}
+function _toggleSchedSort(){
+  window._schedSortByUp = !window._schedSortByUp;
+  // vẽ lại bảng 担当者別工程表 (nếu đang mở)
+  var gb = document.querySelector('#monthGanttCard .card-body');
+  if (gb) {
+    try {
+      var pjsAll = allActiveProjects();
+      var pjsGantt = pjsAll.filter(function(p){ return p._section === _sectionPool(activeSection) && _pjVisibleHere(p); });
+      gb.innerHTML = renderMonthGantt(pjsGantt);
+      setTimeout(function(){ try { _syncTwoTables(); } catch(e){} }, 50);
+    } catch(e) { try { _refreshOverviewParts(); } catch(e2){} }
+  }
+  // vẽ lại "Lịch nhân sự cả phòng" của dự án đang mở
+  try { if (activePjId) refreshStaffSched(activePjId); } catch(e) {}
+  document.querySelectorAll('.sched-sort-btn').forEach(function(b){ b.outerHTML = _schedSortBtnHtml(b.getAttribute('data-x') || ''); });
 }
 
 // Bật/tắt hiện các hạng mục ĐÃ UP xong trên bảng 担当者別工程表 (mặc định ẩn cho gọn).

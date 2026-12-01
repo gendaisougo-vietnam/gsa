@@ -1493,6 +1493,10 @@ function _rowIsLocked(r) {
   if (r.doneAt) return true;
   // 2) Carryover từ tháng cũ (flag từ doAddMonth hoặc migration)
   if (r.fromCarryover) return true;
+  // 2.3) Dòng KÉO SANG từ tháng trước (carry-ref) mà CHƯA UP -> luôn mở để bấm UP được ở cả tháng cũ
+  //      lẫn tháng mới, kể cả khi đã quá hạn. Số mai KHÔNG bị ảnh hưởng: isCarryRef bị loại khỏi mọi
+  //      phép cộng số mai, nên vẫn chỉ tính ở tháng gốc. UP ở bất kỳ tháng nào cũng đồng bộ cả chuỗi.
+  if (r.isCarryRef && r.dateTo) return false;
   // 2.4) FIX: dòng còn lịch UP ở TƯƠNG LAI theo THỜI GIAN THẬT -> vẫn đang hoạt động, KHÔNG khóa.
   //      (Trước đây tạo dòng ở tab tháng sau nhưng ngày UP rơi vào tháng trước -> bị khóa oan "data cũ")
   const _todayLk = localDateStr(new Date());
@@ -4548,8 +4552,13 @@ async function doAddMonth(prevMid, newMid) { if (_staffBlock()) return;
           if (_match) _newTlId = _match.id;
         }
         const newRows = (g.rows||[]).map(r => {
-          // Giữ nguyên timeline nếu dateTo >= hôm nay (bao gồm lịch UP hôm nay)
-          const rowActive = r.dateTo && r.dateTo >= todayStr && !r.doneAt;
+          // Giữ nguyên timeline (kéo sang như dòng SỐNG, UP được ở tháng mới) khi CHƯA UP và:
+          //   • deadline từ hôm nay trở đi (như cũ), HOẶC
+          //   • deadline đã qua nhưng thuộc tháng trước trở lại đây = UP bị QUÊN -> vẫn phải UP được ở tháng mới.
+          // Lịch dự kiến (nét đứt) đã quá hạn thì không kéo. Số mai vẫn chỉ tính ở tháng gốc (isCarryRef).
+          const _prevStartCR = prevMid + '-01';
+          const rowActive = !!(r.dateTo && !r.doneAt && !r.fromCarryover
+            && (r.dateTo >= todayStr || (!r.tentative && r.dateTo >= _prevStartCR)));
           const _srcId = r.id;  // Phase 1: lưu id gốc TRƯỚC khi gán id mới
           return {
             ...r,
@@ -9448,6 +9457,55 @@ async function markRowDone(pjId, gId, rId, overrideDoneAt, overrideUpScore, opts
   if (_canSeeKPI() && !window._suppressRatingModal) openUpRatingModal(pjId, gId, rId, label, timeStr);
 }
 
+// ── SỬA 1 LẦN cho tháng đã tạo theo quy tắc CŨ: hạng mục tháng trước CHƯA UP (deadline đã qua lúc tạo
+//    tháng) bị chép sang tháng mới dạng KHOÁ, mất ngày -> không UP được ở tháng mới.
+//    Biến các bản sao đó thành dòng kéo sang (carry-ref) đúng chuẩn. Số mai tháng mới KHÔNG đổi
+//    (carry-ref không được cộng). Chỉ sửa các dòng ở newMid; tháng gốc giữ nguyên.
+//    Console: _repairCarryUps('2026-12','2026-11')  — tự hỏi xác nhận, liệt kê trước khi sửa.
+window._repairCarryUps = async function(newMid, prevMid, silent) {
+  if (!D.months[newMid] || !D.months[prevMid]) { console.error('Thang khong ton tai'); return 0; }
+  var prevStart = prevMid + '-01', fixes = [];
+  var idxNew = {};
+  [...(D.months[newMid].projects||[]), ...(D.months[newMid].projectsVN||[])].forEach(function(p){
+    (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){ if (r.chainId) idxNew[r.chainId] = { p:p, g:g, r:r }; }); });
+  });
+  [...(D.months[prevMid].projects||[]), ...(D.months[prevMid].projectsVN||[])].forEach(function(sp){
+    (sp.groups||[]).forEach(function(sg){ (sg.rows||[]).forEach(function(src){
+      if (src.doneAt || !src.dateTo || src.tentative || src.fromCarryover || src.dateTo < prevStart) return;
+      var cid = src.chainId || (src.id + '_c');
+      var t = idxNew[cid];
+      if (!t || t.r.doneAt || t.r.isCarryRef || !t.r.fromCarryover) return;
+      fixes.push({ src: src, t: t, pj: sp });
+    }); });
+  });
+  if (!fixes.length) { if (!silent) console.log('[repairCarryUps] Khong co dong nao can sua'); return 0; }
+  console.table(fixes.map(function(f){ return { cong_trinh:(f.pj.nameVN||f.pj.nameJP||'').slice(0,24),
+    hang_muc:f.t.g.type, nguoi:f.src.staff, deadline:f.src.dateTo + ' ' + String(f.src.upTime||'').slice(0,5) }; }));
+  if (!silent && !confirm('Mo khoa ' + fixes.length + ' hang muc thang ' + prevMid + ' chua UP de bam UP duoc o ca thang ' + newMid + '?\n\n(So mai thang ' + newMid + ' khong doi — van tinh o thang goc.)')) return 0;
+  var ok = 0;
+  for (var i = 0; i < fixes.length; i++) {
+    var f = fixes[i], r = f.t.r, src = f.src;
+    r.dateFrom = src.dateFrom || ''; r.dateTo = src.dateTo; r.upTime = src.upTime || r.upTime || '';
+    r.qty = src.qty || 0; r.status = src.status || r.status; r.staff = src.staff || r.staff;
+    r.fromCarryover = false; r.isCarryRef = true; r.sourceRowId = src.id; r.sourceMonth = prevMid;
+    r.chainId = r.chainId || src.chainId || (src.id + '_c');
+    if (window._sbReady) {
+      try {
+        var res = await _sb.from('rows').update({ date_from: r.dateFrom || null, date_to: r.dateTo, up_time: r.upTime || null,
+          qty: r.qty, status: r.status, staff: r.staff, from_carryover: false, is_carry_ref: true,
+          source_row_id: src.id, source_month: prevMid, chain_id: r.chainId }).eq('id', r.id);
+        if (res && res.error) { _sbReport('_repairCarryUps', res.error, {op:'update', table:'rows'}); continue; }
+      } catch(e) { _sbReport('_repairCarryUps', e, {op:'update', table:'rows'}); continue; }
+    }
+    ok++;
+  }
+  try { persistD(); } catch(e) {}
+  try { renderAll(); } catch(e) {}
+  if (!silent) { try { toast('✓ Da mo khoa ' + ok + ' hang muc — bam UP duoc o ca 2 thang', 5000); } catch(e) {} }
+  console.log('[repairCarryUps] xong', ok, '/', fixes.length);
+  return ok;
+};
+
 // ── Rà & KHỚP LẠI các dòng UP bị lệch giữa các tháng (mục cũ trước bản đồng bộ 2 chiều) ──
 // An toàn: chỉ ĐIỀN done_at/điểm cho các dòng CÙNG CHUỖI đang trống (không xóa, không đổi dữ liệu đã có).
 async function reconcileUpChains(silent) {
@@ -10232,6 +10290,41 @@ function _openStaffDoneModal(pjId, gId, rowId, pj, g, r) {
   `);
 }
 
+// Deadline + N phút -> 'YYYY-MM-DDTHH:MM:00' (tính theo giờ máy, sang ngày tự nhảy)
+function _deadlinePlus(dateTo, upTime, minutes) {
+  var d = String(dateTo).split('-').map(Number), t = String(upTime || '00:00').split(':').map(Number);
+  var dt = new Date(d[0], d[1] - 1, d[2], t[0] || 0, t[1] || 0, 0);
+  dt.setMinutes(dt.getMinutes() + (minutes || 0));
+  var p = function(n){ return String(n).padStart(2, '0'); };
+  return dt.getFullYear() + '-' + p(dt.getMonth() + 1) + '-' + p(dt.getDate()) + 'T' + p(dt.getHours()) + ':' + p(dt.getMinutes()) + ':00';
+}
+function _hhmmDM(iso) { iso = String(iso || ''); return iso.slice(11, 16) + ' · ' + iso.slice(8, 10) + '/' + iso.slice(5, 7); }
+// Khối MUỘN: hàng "theo giờ" + hàng "theo ngày"; mỗi nút hiện sẵn GIỜ UP thực tế và ĐIỂM
+function _lateQuickHtml(pjId, gId, rowId, r) {
+  var dateTo = r.dateTo, up = r.upTime ? String(r.upTime).slice(0, 5) : '';
+  var btn = function(mode, val, title, iso, enabled) {
+    var sc = enabled ? calcUpScore(iso, dateTo, r.upTime || '') : null;
+    return '<button class="btn btn-sm up-late-btn" ' + (enabled ? '' : 'disabled ')
+      + 'style="flex:1 1 30%;min-width:0;padding:6px 4px;line-height:1.25;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;white-space:nowrap;' + (enabled ? '' : 'opacity:.4;cursor:not-allowed;') + '" '
+      + 'onclick="_upConfirm(\'' + x(pjId) + '\',\'' + x(gId) + '\',\'' + x(rowId) + '\',\'' + mode + '\',' + val + ')">'
+      + '<div style="font-size:12px;font-weight:700">' + title + '</div>'
+      + (enabled ? '<div style="font-size:10px;opacity:.75;margin-top:1px">' + _hhmmDM(iso) + ' · ' + sc + 'đ</div>' : '')
+      + '</button>';
+  };
+  var hourRow = [30, 60, 120, 180, 240, 300].map(function(m) {
+    var lbl = m < 60 ? '+' + m + ' phút' : '+' + (m / 60) + ' giờ';
+    return btn('late_min', m, lbl, up ? _deadlinePlus(dateTo, up, m) : '', !!up);
+  }).join('');
+  var dayRow = [1, 2, 3].map(function(dn) {
+    return btn('late', dn, 'Trễ ' + dn + (dn === 3 ? '+' : '') + ' ngày', _deadlinePlus(dateTo, up || '12:00', dn * 1440), true);
+  }).join('');
+  return '<div style="font-size:10.5px;font-weight:700;opacity:.7;margin:2px 0 4px">⏱ Theo giờ — tính từ deadline ' + (up || '(chưa có giờ)') + '</div>'
+    + (up ? '' : '<div style="font-size:10.5px;color:#b45309;margin-bottom:4px">Hạng mục chưa đặt giờ UP — dùng "theo ngày" hoặc nhập tay.</div>')
+    + '<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px">' + hourRow + '</div>'
+    + '<div style="font-size:10.5px;font-weight:700;opacity:.7;margin:2px 0 4px">📆 Theo ngày</div>'
+    + '<div style="display:flex;gap:5px">' + dayRow + '</div>';
+}
+
 function openUpConfirmModal(pjId, gId, rowId) {
   const pj = allCurProjects().find(p => p.id === pjId);
   if (!pj) return;
@@ -10248,7 +10341,7 @@ function openUpConfirmModal(pjId, gId, rowId) {
   const upTime = r.upTime || '';
   const hasDeadline = !!deadline;
   const deadlineInfo = hasDeadline
-    ? `Deadline: <strong>${deadline}${upTime ? ' · ' + upTime : ''}</strong>`
+    ? `Deadline: <strong>${deadline}${upTime ? ' · ' + String(upTime).slice(0,5) : ''}</strong>`
     : '<span style="color:#e67e22">⚠️ Chưa có deadline — chỉ NHẬP TAY khả dụng</span>';
 
   const pad = n => String(n).padStart(2,'0');
@@ -10287,14 +10380,10 @@ function openUpConfirmModal(pjId, gId, rowId) {
         <span style="font-size:22px">⚠️</span>
         <div>
           <div style="font-size:13px;font-weight:700;color:#92400e">MUỘN</div>
-          <div style="font-size:11px;color:#777;margin-top:2px">Chọn số ngày trễ — upScore tự tính (3 / 1 / 0)</div>
+          <div style="font-size:11px;color:#777;margin-top:2px">Bấm 1 nút là xong — mỗi nút ghi sẵn giờ UP thực tế và điểm</div>
         </div>
       </div>
-      <div style="display:flex;gap:6px;padding-left:34px">
-        <button class="btn btn-sm" style="flex:1" ${disAttr} onclick="_upConfirm('${x(pjId)}','${x(gId)}','${x(rowId)}','late',1)">Trễ 1 ngày</button>
-        <button class="btn btn-sm" style="flex:1" ${disAttr} onclick="_upConfirm('${x(pjId)}','${x(gId)}','${x(rowId)}','late',2)">Trễ 2 ngày</button>
-        <button class="btn btn-sm" style="flex:1" ${disAttr} onclick="_upConfirm('${x(pjId)}','${x(gId)}','${x(rowId)}','late',3)">Trễ 3+ ngày</button>
-      </div>
+      <div style="padding-left:34px">${hasDeadline ? _lateQuickHtml(pjId, gId, rowId, r) : ''}</div>
     </div>
 
     <div style="border:1.5px solid #a5b4fc;background:#e0e7ff;border-radius:8px;padding:12px 14px;margin-bottom:6px">
@@ -10358,6 +10447,11 @@ function _upConfirm(pjId, gId, rowId, mode, daysLate) {
     const d = new Date(dateTo);
     d.setDate(d.getDate() + (daysLate || 1));
     doneAt = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${tStr}`;
+    upScore = calcUpScore(doneAt, dateTo, r.upTime||'');
+  } else if (mode === 'late_min') {
+    // Muộn theo GIỜ: deadline + N phút (daysLate = số phút) — sang ngày tự nhảy
+    if (!r.upTime) { toast('Hạng mục chưa có giờ UP — dùng "Trễ theo ngày" hoặc nhập tay'); return; }
+    doneAt = _deadlinePlus(dateTo, String(r.upTime).slice(0,5), +daysLate || 60);
     upScore = calcUpScore(doneAt, dateTo, r.upTime||'');
   } else {
     return;
@@ -10503,6 +10597,8 @@ function renderGroups(p) {
     const gHasTodayUp   = rows.some(r=>r.dateTo===today && !r.doneAt && !r.tentative);
     const gHasFutureUp  = rows.some(r=>r.dateTo>today && !r.doneAt && !r.tentative);
     const gHasActiveUp  = gHasTodayUp || gHasFutureUp;
+    // Quá hạn mà chưa UP (và còn bấm UP được) -> nhắc để không quên
+    const gHasOverdue   = rows.some(r=>r.dateTo && r.dateTo<today && !r.doneAt && !r.tentative && !_rowIsLocked(r));
     // Border: xanh khi active, transparent khi xám
     const gBorderColor  = gHasActiveUp ? '#27ae60' : 'transparent';
     const gBorderWidth  = gHasActiveUp ? '3px' : '2px';
@@ -10551,6 +10647,7 @@ function renderGroups(p) {
               <span style="font-size:9px;color:var(--gold2)">Sửa:</span>
               <span style="font-size:11px;font-weight:700;color:var(--gold)">${gRev}</span>
               ${(gOT>0 && _canSeeOT())?`<span style="font-size:9px;color:var(--orange)">⏱${gOT.toFixed(1)}h</span>`:''}
+              ${gHasOverdue?'<span title="Có lịch UP đã qua hạn nhưng chưa bấm UP" style="font-size:9px;background:#7f1d1d;color:#fff;border-radius:3px;padding:0 4px;font-weight:700">⏰ QUÁ HẠN</span>':''}
               ${gHasTodayUp?'<span style="font-size:9px;background:#e74c3c;color:#fff;border-radius:3px;padding:0 4px;font-weight:700">🔴 HÔM NAY</span>':''}
               ${gHasActiveUp&&!gHasTodayUp?'<span style="font-size:9px;background:#27ae60;color:#fff;border-radius:3px;padding:0 4px;font-weight:700">⚡ Có lịch UP</span>':''}
             </div>

@@ -150,7 +150,7 @@ body.hide-ot .tl-ot-col{display:none !important}
 .nc-bell .ic{display:inline-block;animation:ncRing 2.2s ease-in-out infinite}
 @media(max-width:640px){#notifCenter{top:64px;right:8px;left:8px;width:auto}}
 /* ── Chế độ nhân viên: ẩn mọi nút thao tác (ngoài 5 trường đề xuất + Báo hoàn thành). Hàm cũng bị chặn ở JS. ── */
-body.staff-mode [onclick*="addRow("],body.staff-mode [onclick*="delRow("],body.staff-mode [onclick*="addGroup("],
+body.staff-mode [onclick*="delRow("],
 body.staff-mode [onclick*="delGroup("],body.staff-mode [onclick*="deletePj("],body.staff-mode [onclick*="hidePjFromDept("],
 body.staff-mode [onclick*="addMonth("],body.staff-mode [onclick*="openAddProject("],body.staff-mode [onclick*="openEditProject("],
 body.staff-mode [onclick*="delPhoto("],body.staff-mode [onclick*="insertTlTaskAfter("],body.staff-mode [onclick*="deleteTlTask("],
@@ -2243,8 +2243,11 @@ async function approveChange(id) {
       if (btn) { btn.disabled = false; btn.textContent = '✓ Duyệt'; }
       return;
     }
+    if (c.status && c.status !== 'pending') { toast('Yêu cầu này đã được xử lý rồi'); refreshPendingBadge(); var _rw = document.querySelector('[data-change-id="' + id + '"]'); if (_rw) _rw.remove(); return; }
     var _ctx = c.context || {};
-    if (_ctx.kind === 'staff_edit' || _ctx.kind === 'staff_done') {
+    if (_ctx.kind === 'staff_add') {
+      await _applyStaffAdd(c);
+    } else if (_ctx.kind === 'staff_edit' || _ctx.kind === 'staff_done') {
       // Đề xuất của nhân viên: máy quản lý THỰC HIỆN LẠI thao tác (đồng bộ xuyên tháng, điểm UP, OT… chạy đủ)
       await _applyStaffChange(c);
     } else {
@@ -2260,7 +2263,7 @@ async function approveChange(id) {
     }
     await _sb.from('pending_changes').update({ status: 'approved', reviewed_at: new Date().toISOString() }).eq('id', id);
     _notifyStaff(c.submitted_by, 'approved',
-      _ctx.kind === 'staff_done' ? 'Đã xác nhận hoàn thành' : 'Đề xuất đã được duyệt',
+      _ctx.kind === 'staff_done' ? 'Đã xác nhận hoàn thành' : _ctx.kind === 'staff_add' ? 'Lịch UP bạn xin thêm đã được duyệt' : 'Đề xuất đã được duyệt',
       c.description || '', { project_id:_ctx.projectId, group_id:_ctx.groupId, row_id:c.record_id, month_id:_ctx.monthId, ref_id:c.id });
     window._pendingCount = Math.max(0, (window._pendingCount || 0) - 1);
     refreshPendingBadge();
@@ -2286,7 +2289,7 @@ async function rejectChange(id) {
     await _sb.from('pending_changes').update({ status: 'rejected', reviewed_at: new Date().toISOString() }).eq('id', id);
     var _rc = _c.context || {};
     _notifyStaff(_c.submitted_by, 'rejected',
-      _rc.kind === 'staff_done' ? 'Báo hoàn thành chưa được xác nhận' : 'Đề xuất bị từ chối — giữ nguyên như cũ',
+      _rc.kind === 'staff_done' ? 'Báo hoàn thành chưa được xác nhận' : _rc.kind === 'staff_add' ? 'Lịch UP bạn xin thêm không được duyệt' : 'Đề xuất bị từ chối — giữ nguyên như cũ',
       _c.description || desc, { project_id:_rc.projectId, group_id:_rc.groupId, row_id:_c.record_id, month_id:_rc.monthId, ref_id:id });
     window._pendingCount = Math.max(0, (window._pendingCount || 0) - 1);
     refreshPendingBadge();
@@ -2321,11 +2324,11 @@ async function openPendingPanel(filterDept) {
     var opLabel = { insert: '➕ Thêm', upsert: '✏ Sửa', update: '✏ Sửa', delete: '🗑 Xóa' };
     var rows = changes.map(function(c) {
       var time = c.created_at ? new Date(c.created_at).toLocaleString('vi-VN', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
-      var opStr = opLabel[c.operation] || c.operation;
+      var opStr = (c.context && c.context.kind) ? (c.context.kind === 'staff_add' ? '➕' : '') : (opLabel[c.operation] || c.operation);   // yêu cầu của nhân viên đã ghi rõ nội dung
       var dep = c.dept||''; var depB = '<span style="font-size:9px;padding:1px 6px;border-radius:99px;color:#fff;background:'+(_DEPT_COLOR[dep]||'#9ca3af')+'">'+(_DEPT_LABEL[dep]||dep||'—')+'</span>';
       return '<tr data-change-id="' + c.id + '" data-desc="' + x(c.description || '') + '" style="border-bottom:1px solid #eee">' +
         '<td style="padding:8px 6px">'+depB+'</td>' +
-        '<td style="padding:8px 6px;font-size:13px;max-width:260px">' + opStr + ' ' + x(c.description || c.table_name) + _otPreviewHtml(c) + '</td>' +
+        '<td style="padding:8px 6px;font-size:13px;max-width:260px">' + opStr + ' ' + x(c.description || c.table_name) + _otPreviewHtml(c) + _dupPreviewHtml(c) + '</td>' +
         '<td style="padding:8px 6px;font-size:11px;color:#555;font-weight:600">' + x(c.submitted_by || '?') + '</td>' +
         '<td style="padding:8px 6px;font-size:11px;color:#888;white-space:nowrap">' + time + '</td>' +
         '<td style="padding:8px 6px;white-space:nowrap">' +
@@ -2826,6 +2829,28 @@ function _pwStateHtml(a) {
   if (a.pass_plain) return '<span style="font-family:monospace;color:#0f766e;font-weight:700">' + x(a.pass_plain) + '</span>';
   return '<span style="color:#9ca3af">(ẩn)</span>';
 }
+// Tài khoản này sửa thẳng hay phải chờ duyệt? (⭐ manage_* = sửa thẳng, KHÔNG qua duyệt)
+function _accIsManager(a){ const q=(a&&a.permissions)||{}; return !!(q.manage_studio||q.manage_intl||q.manage_vn); }
+function _accModeHtml(a){
+  if (a.role==='admin') return '';
+  if (!_accIsManager(a)) return '<div class="acc-mode" style="margin-top:3px;color:#15803d;font-weight:700">✓ Mọi thay đổi chờ duyệt</div>';
+  return '<div class="acc-mode" style="margin-top:3px;color:#b45309;font-weight:700">⭐ Sửa thẳng, KHÔNG qua duyệt</div>'
+    + '<button onclick="_accToStaff(\''+a.id+'\')" title="Bỏ quyền quản lý: người này vẫn xem được phòng, mọi thay đổi sẽ gửi chờ duyệt" style="margin-top:3px;font-size:10.5px;padding:2px 8px;border:1px solid #86efac;background:#f0fdf4;color:#15803d;border-radius:4px;cursor:pointer;font-weight:700;font-family:inherit">→ Chuyển sang chờ duyệt</button>';
+}
+async function _accToStaff(id){
+  if (!_isAdmin()) return;
+  const a=(window._accCache||[]).find(function(q){ return q.id===id; }); if(!a) return;
+  const nm=a.display_name||a.code;
+  if(!confirm('Chuyển "'+nm+'" sang chế độ CHỜ DUYỆT?\n\n• Vẫn xem phòng như cũ\n• Được: báo hoàn thành, sửa lịch, thêm lịch UP\n• Mọi thay đổi gửi cho anh, duyệt xong mới ghi vào dự án\n• Không còn duyệt hay sửa thẳng được')) return;
+  const q=Object.assign({}, a.permissions||{});
+  ['studio','intl','vn'].forEach(function(d){ if(q['manage_'+d]){ q[d]=true; delete q['manage_'+d]; } });
+  try{
+    try{ await _rpc('app_account_save',{ p_token:_authToken(), p_id:a.id, p_code:a.code, p_name:a.display_name||'', p_role:a.role||'custom', p_perms:q, p_pw:null }); }
+    catch(e){ if(!_rpcMissing(e)) throw e; const u=await _sb.from('accounts').update({ permissions:q, updated_at:new Date().toISOString() }).eq('id',a.id); if(u.error) throw u.error; }
+    toast('✓ '+nm+': từ giờ mọi thay đổi sẽ chờ anh duyệt. Nhắc họ F5 lại phần mềm.',5000);
+    openAccountsPanel();
+  }catch(e){ alert('Chưa chuyển được: '+(e.message||e)); }
+}
 function _accountsPanelHtml(accs, editAcc) {
   var _sel = 'width:100%;padding:6px 8px;border:1px solid #d1d5db;border-radius:6px;font-size:13px;font-family:inherit;box-sizing:border-box';
   var newCode = editAcc ? '' : _gen6();   // mã 6 số nội bộ tự tạo cho tài khoản mới
@@ -2841,7 +2866,7 @@ function _accountsPanelHtml(accs, editAcc) {
       + '<td style="padding:6px 8px;font-weight:600">'+x(a.code)+(a.is_active?'':' <span style="color:#dc2626;font-size:10px">(đã tắt)</span>')+'</td>'
       + '<td style="padding:6px 8px;font-size:11px;color:#555">'+x(a.display_name||'')+'</td>'
       + '<td style="padding:6px 8px;font-size:11px">'+_pwStateHtml(a)+'</td>'
-      + '<td style="padding:6px 8px;font-size:10px;color:#6d28d9">'+x(permTxt)+'</td>'
+      + '<td style="padding:6px 8px;font-size:10px;color:#6d28d9">'+x(permTxt)+_accModeHtml(a)+'</td>'
       + '<td style="padding:6px 8px;white-space:nowrap;text-align:right">'
         + '<button onclick="editAccount(\''+a.id+'\')" style="font-size:11px;padding:2px 8px;border:1px solid #c4b5fd;background:#f5f3ff;color:#6d28d9;border-radius:4px;cursor:pointer;margin-right:3px">Sửa</button>'
         + '<button onclick="resetAccountPw(\''+a.id+'\',\''+x(a.code)+'\')" title="Người dùng quên mật khẩu: cấp mật khẩu tạm mới để gửi lại" style="font-size:11px;padding:2px 8px;border:1px solid #fcd34d;background:#fffbeb;color:#b45309;border-radius:4px;cursor:pointer;margin-right:3px">Cấp lại MK</button>'
@@ -2868,6 +2893,7 @@ function _accountsPanelHtml(accs, editAcc) {
       + '</div>'
       + '<div style="font-size:11px;color:#374151;margin-bottom:5px;font-weight:600">Cho phép xem chức năng:</div>'
       + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:12px">'+permBoxes+'</div>'
+      + '<div style="font-size:11px;line-height:1.6;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:6px;padding:7px 10px;margin-bottom:12px">⚠ Các ô có dấu <b>⭐ Quản lý</b>: người đó <b>sửa thẳng vào dự án, không cần duyệt</b> và duyệt được cho người khác. Với nhân viên thường, chỉ tích ô <b>Phòng…</b>, đừng tích ⭐.</div>'
       + '<div style="display:flex;gap:8px;justify-content:flex-end">'
         + (editAcc?'<button class="btn" onclick="openAccountsPanel()">Huỷ sửa</button>':'')
         + '<button class="btn btn-gold" onclick="saveAccount()">💾 Lưu tài khoản</button>'
@@ -9598,17 +9624,20 @@ function _myStaffName() {
 }
 function _staffBlock(){
   if (!_isStaffMode()) return false;
-  try { toast('🔒 Tài khoản nhân viên chỉ được đề xuất: người làm, mới/sửa, số mai, ngày bắt đầu/kết thúc và báo hoàn thành', 3800); } catch(e) {}
+  try { toast('🔒 Tài khoản nhân viên không làm được thao tác này. Bạn có thể: thêm lịch UP, sửa các ô trong dòng, báo hoàn thành — quản lý duyệt xong mới ghi vào', 3800); } catch(e) {}
   return true;
 }
 function _canSeeHR(){ var r = _sessRole(); return r === 'admin' || r === 'view' || _hasPerm('staff') || _hasPerm('attendance'); }
 
-var _STAFF_EDIT_FIELDS = ['staff','status','qty','dateFrom','dateTo'];
-var _STAFF_FIELD_LABEL = { staff:'Người làm', status:'Mới/Sửa', qty:'Số mai', dateFrom:'Bắt đầu', dateTo:'Kết thúc' };
+var _STAFF_EDIT_FIELDS = ['staff','status','qty','dateFrom','dateTo','upTime','note','tentative','keijou','shiage','paperSize'];
+var _STAFF_BOOL_FIELDS = ['tentative','keijou','shiage'];
+var _STAFF_FIELD_LABEL = { staff:'Người làm', status:'Mới/Sửa', qty:'Số mai', dateFrom:'Bắt đầu', dateTo:'Kết thúc', upTime:'Giờ UP', note:'Ghi chú', tentative:'Dự kiến', keijou:'形状', shiage:'仕上', paperSize:'Khổ giấy' };
 function _fmtFieldVal(field, v){
   if (field === 'status') return v === 'new' ? 'Làm mới' : v === 'rev' ? 'Sửa lại' : '—';
   if (field === 'dateFrom' || field === 'dateTo') return v ? String(v).split('-').reverse().slice(0,2).join('/') : '—';
+  if (_STAFF_BOOL_FIELDS.indexOf(field) >= 0) return (v === true || v === 'true') ? 'Có' : 'Không';
   if (v === '' || v == null) return '—';
+  if (field === 'upTime') return String(v).slice(0,5);
   return String(v);
 }
 
@@ -9683,15 +9712,16 @@ async function _loadMyPending(){
   var me = sessionStorage.getItem('splash_acc_name') || ''; if (!me) return;
   try {
     var res = await _sb.from('pending_changes').select('id,record_id,context').eq('status','pending').eq('submitted_by', me);
-    var map = {};
+    var map = {}, adds = [];
     (res.data||[]).forEach(function(c){
       var ctx = c.context || {}; if (!ctx.kind) return;
+      if (ctx.kind === 'staff_add') { adds.push({ id:c.id, rowId:c.record_id, pjId:ctx.projectId, gId:ctx.newGroup ? null : ctx.groupId, type:ctx.groupType || '', fields:ctx.fields || {} }); return; }
       var e = map[c.record_id] = map[c.record_id] || { fields:{}, old:{} };
       e.pjId = ctx.projectId; e.gId = ctx.groupId;
       if (ctx.kind === 'staff_edit') { e.editId = c.id; e.fields = Object.assign({}, ctx.fields||{}); e.old = Object.assign({}, ctx.old||{}); }
       else if (ctx.kind === 'staff_done') { e.doneId = c.id; e.doneAt = ctx.doneAt; }
     });
-    window._myPending = map;
+    window._myPending = map; window._myPendAdds = adds;
   } catch(e) { console.warn('[staff] loadMyPending', e.message); }
 }
 function _staffEditDesc(me, loc, fields, old){
@@ -9712,7 +9742,7 @@ async function _staffProposeRowEditNow(pjId, gId, rId, field, val){
   if (field === 'qty') val = +val || 0;
   var e = window._myPending[rId] = window._myPending[rId] || { fields:{}, old:{} };
   var cur = loc.r[field];
-  var same = (field === 'qty') ? (+cur||0) === (+val||0) : String(cur == null ? '' : cur) === String(val == null ? '' : val);
+  var same = _STAFF_BOOL_FIELDS.indexOf(field) >= 0 ? (!!cur === !!val) : (field === 'qty') ? (+cur||0) === (+val||0) : String(cur == null ? '' : cur) === String(val == null ? '' : val);
   if (same) { delete e.fields[field]; delete e.old[field]; }
   else { e.fields[field] = val; if (!(field in e.old)) e.old[field] = (cur == null ? '' : cur); }
   e.pjId = pjId; e.gId = gId;
@@ -9743,6 +9773,118 @@ async function _staffProposeRowEditNow(pjId, gId, rId, field, val){
     }
     toast('📋 Đã gửi đề xuất — chờ quản lý duyệt');
   } catch(err) { toast('⚠ Gửi đề xuất lỗi: ' + (err.message || err)); console.warn(err); }
+}
+// ── XIN THÊM LỊCH UP (dòng mới / hạng mục mới) — chỉ gửi yêu cầu, KHÔNG ghi gì vào dự án cho tới khi được duyệt ──
+window._myPendAdds = window._myPendAdds || [];   // { id, rowId, pjId, gId(null = hạng mục mới), type, fields }
+function _addSummary(f){
+  const d=function(v){ return _fmtFieldVal('dateTo', v); };
+  return _fmtFieldVal('status', f.status)+' · '+(+f.qty||0)+' mai'+(f.paperSize?' ('+f.paperSize+')':'')+' · '+d(f.dateFrom)+' → '+d(f.dateTo)+(f.upTime?' '+String(f.upTime).slice(0,5):'')
+    + (f.tentative?' · DỰ KIẾN':'')+(f.keijou?' · 形状':'')+(f.shiage?' · 仕上':'')+' · người làm: '+(f.staff||'—')+(f.note?' · ghi chú: '+f.note:'');
+}
+// Đã có dòng giống hệt (cùng người, mới/sửa, ngày UP) chưa xong trong hạng mục này? -> tránh nhập 2 lần làm dư số mai
+function _dupInGroup(g, f){
+  return !!g && (g.rows||[]).some(function(r){ return !r.doneAt && r.staff===f.staff && r.status===f.status && !!f.dateTo && r.dateTo===f.dateTo; });
+}
+function _dupPreviewHtml(c){
+  const x0=c.context||{}; if(x0.kind!=='staff_add') return '';
+  const gl=_findGroupById(x0.groupId); 
+  return (gl && _dupInGroup(gl.g, x0.fields||{})) ? ' <span style="color:#dc2626;font-weight:700">⚠ hạng mục này đã có 1 dòng giống vậy — kiểm tra kẻo tính 2 lần</span>' : '';
+}
+function _pendAddRowsHtml(pjId, gId, cols){
+  return (window._myPendAdds||[]).filter(function(a){ return a.pjId===pjId && (a.gId||null)===(gId||null); }).map(function(a){
+    return '<tr class="pend-add"><td colspan="'+cols+'" style="padding:7px 12px;background:#fffbeb;border:1px dashed #f59e0b;font-size:11px;color:#92400e">'
+      + '⏳ <b>Đang chờ duyệt</b> — thêm '+(a.gId?'dòng':'hạng mục <b>'+x(a.type||'')+'</b>')+': '+x(_addSummary(a.fields||{}))
+      + ' <button class="btn btn-xs" style="margin-left:8px;font-size:10px;padding:1px 8px" onclick="_cancelStaffAdd(\''+a.id+'\')">Huỷ yêu cầu</button></td></tr>';
+  }).join('');
+}
+function _openStaffAdd(pjId, gId){
+  if (!_confirmOldMonth()) return;
+  const p=getPjGlobal(pjId)||getPj(pjId); if(!p) return;
+  const g=gId ? (p.groups||[]).find(function(q){ return q.id===gId; }) : null; if(gId && !g) return;
+  const dept=g ? (g.dept||'studio') : (_activeDept()||'studio');
+  const types=((activeSection==='intl'?D.settings.typeListIntl:activeSection==='vn'?D.settings.typeListVN:D.settings.typeList)||[]);
+  const S='width:100%;padding:7px 8px;border:1px solid #d1d5db;border-radius:6px;font-family:inherit;font-size:13px;box-sizing:border-box;margin-top:3px', L='font-size:11.5px;color:#374151;font-weight:600;display:block';
+  showModal('<div style="font-weight:700;font-size:15px;color:var(--navy);margin-bottom:3px">➕ '+(g?'Thêm lịch UP':'Thêm hạng mục mới')+'</div>'
+    + '<div style="font-size:12px;color:#6b7280;margin-bottom:12px">'+x(p.nameVN||p.nameJP||'')+(g?' · <b>'+x(g.type||'—')+'</b>':'')+' · '+monthLabel(_monthOfPj(p)||D.activeMonth)+'</div>'
+    + (g?'':'<label style="'+L+';margin-bottom:9px">Tên hạng mục *<input id="sa-type" list="sa-types" style="'+S+'" placeholder="外観パース…"><datalist id="sa-types">'+types.map(function(t){ return '<option value="'+x(t)+'">'; }).join('')+'</datalist></label>')
+    + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:9px 10px">'
+    + '<label style="'+L+'">Người làm *<select id="sa-staff" style="'+S+'"><option value="">— Chọn —</option>'+sortedStaffOptionsHtml(_myStaffName())+'</select></label>'
+    + '<label style="'+L+'">Mới / Sửa *<select id="sa-status" style="'+S+'"><option value="">— Chọn —</option><option value="new">Làm mới</option><option value="rev">Sửa lại</option></select></label>'
+    + '<label style="'+L+'">Số mai *<input id="sa-qty" type="number" min="1" value="1" style="'+S+'"></label>'
+    + (dept==='intl' ? '<label style="'+L+'">Khổ giấy<select id="sa-paper" style="'+S+'"><option value="">—</option><option>A1</option><option>A2</option><option>A3</option></select></label>'
+                     : '<label style="'+L+'">Giờ UP<input id="sa-time" type="time" value="18:00" style="'+S+'"></label>')
+    + '<label style="'+L+'">Bắt đầu<input id="sa-from" type="date" value="'+localDateStr(new Date())+'" style="'+S+'"></label>'
+    + '<label style="'+L+'">Kết thúc (ngày UP) *<input id="sa-to" type="date" style="'+S+'"></label></div>'
+    + (dept==='intl' ? '<label style="'+L+';margin-top:9px">Giờ UP<input id="sa-time" type="time" value="18:00" style="'+S+'"></label>' : '')
+    + '<label style="'+L+';margin-top:9px">Ghi chú<input id="sa-note" style="'+S+'"></label>'
+    + '<div style="display:flex;gap:14px;margin-top:9px;font-size:12px"><label><input type="checkbox" id="sa-tent"> Dự kiến</label><label><input type="checkbox" id="sa-kei"> 形状</label><label><input type="checkbox" id="sa-shi"> 仕上</label></div>'
+    + '<div id="sa-err" style="font-size:12px;color:#dc2626;min-height:17px;margin-top:7px"></div>'
+    + '<div style="font-size:11px;color:#1a5276;background:#eef6fd;border:1px solid #b3d4f5;border-radius:6px;padding:7px 10px">Yêu cầu sẽ gửi cho quản lý. Được duyệt thì lịch mới hiện trong dự án.</div>'
+    + '<div class="modal-ft" style="margin-top:12px"><button class="btn" onclick="closeModal()">Huỷ</button><button class="btn btn-gold" id="sa-send">📋 Gửi yêu cầu</button></div>');
+  const v=function(i){ const e=document.getElementById(i); return e ? (e.type==='checkbox' ? e.checked : String(e.value||'').trim()) : ''; };
+  document.getElementById('sa-send').onclick=async function(){
+    const err=document.getElementById('sa-err'), btn=this;
+    const f={ staff:v('sa-staff'), status:v('sa-status'), qty:Math.floor(+v('sa-qty')||0), dateFrom:v('sa-from'), dateTo:v('sa-to'), upTime:v('sa-time'), note:v('sa-note'), tentative:v('sa-tent'), keijou:v('sa-kei'), shiage:v('sa-shi'), paperSize:v('sa-paper') };
+    const type=g ? (g.type||'') : v('sa-type');
+    const bad = !type&&!g ? 'Hãy nhập tên hạng mục.' : !f.staff ? 'Hãy chọn người làm.' : !f.status ? 'Hãy chọn Làm mới hoặc Sửa lại.' : f.qty<1 ? 'Số mai phải từ 1 trở lên.'
+      : !f.dateTo ? 'Hãy chọn ngày kết thúc (ngày UP).' : (f.dateFrom && f.dateFrom>f.dateTo) ? 'Ngày bắt đầu đang sau ngày kết thúc.' : '';
+    if(bad){ err.textContent=bad; return; }
+    const same=(window._myPendAdds||[]).some(function(a){ const h=a.fields||{}; return a.pjId===pjId && (a.type||'')===type && h.staff===f.staff && h.status===f.status && h.dateTo===f.dateTo; });
+    if(same){ err.textContent='Bạn đã gửi yêu cầu giống vậy, đang chờ duyệt.'; return; }
+    if(_dupInGroup(g,f) && !confirm('Hạng mục này đã có 1 dòng cùng người làm, cùng loại, cùng ngày UP.\n\nVẫn gửi yêu cầu thêm dòng nữa?')) return;
+    btn.disabled=true; btn.textContent='Đang gửi…';
+    try{ await _sendStaffAdd(p, g, type, dept, f); closeModal(); _rerenderPj(pjId); toast('📋 Đã gửi yêu cầu thêm lịch UP — chờ quản lý duyệt'); }
+    catch(e){ btn.disabled=false; btn.textContent='📋 Gửi yêu cầu'; err.textContent='Chưa gửi được: '+(e&&e.message||e); }
+  };
+}
+async function _sendStaffAdd(p, g, type, dept, f){
+  if(!window._sbReady) throw new Error('đang mất kết nối, thử lại sau.');
+  const me=sessionStorage.getItem('splash_acc_name')||'', mid=_monthOfPj(p)||D.activeMonth, rowId=gid(), gId=g?g.id:gid(), chain=gid();
+  const isVN=((D.months[mid]||{}).projectsVN||[]).indexOf(p)>=0;
+  const ctx={ kind:'staff_add', projectId:p.id, groupId:gId, newGroup:!g, groupType:type, groupDept:dept, monthId:mid, chainId:chain, fields:f };
+  const ins=await _sb.from('pending_changes').insert({ table_name:'rows', operation:'insert', record_id:rowId, payload:_staffAddCols(gId, mid, chain, f), context:ctx,
+    submitted_by:me, dept:isVN?'vn':dept, status:'pending',
+    description:me+' xin thêm '+(g?'lịch UP':'HẠNG MỤC MỚI')+' — '+(type||'—')+': '+_addSummary(f)+' | '+(p.nameVN||p.nameJP||'') }).select('id').single();
+  if(ins.error) throw ins.error;
+  window._myPendAdds.push({ id:ins.data.id, rowId:rowId, pjId:p.id, gId:g?g.id:null, type:type, fields:f });
+}
+function _staffAddCols(gId, mid, chain, f){
+  return { group_id:gId, staff:f.staff||'', status:f.status, qty:+f.qty||0, date_from:f.dateFrom||null, date_to:f.dateTo||null, up_time:f.upTime||null, note:f.note||'', ot:0,
+    tentative:!!f.tentative, keijou:!!f.keijou, shiage:!!f.shiage, paper_size:f.paperSize||null, origin_month:mid, chain_id:chain };
+}
+async function _cancelStaffAdd(id){
+  const a=(window._myPendAdds||[]).find(function(q){ return q.id===id; }); if(!a) return;
+  if(!confirm('Huỷ yêu cầu thêm lịch UP này?')) return;
+  try{
+    const r=await _sb.from('pending_changes').delete().eq('id',id).eq('status','pending').select('id'); if(r.error) throw r.error;
+    window._myPendAdds=window._myPendAdds.filter(function(q){ return q.id!==id; }); _rerenderPj(a.pjId);
+    toast(r.data && !r.data.length ? 'Yêu cầu này quản lý đã xử lý rồi' : '↩ Đã huỷ yêu cầu');
+  }catch(e){ toast('⚠ Chưa huỷ được: '+(e.message||e)); }
+}
+// Quản lý bấm Duyệt: ghi máy chủ TRƯỚC, thành công mới hiện vào dự án. Bấm lại lần 2 không tạo dòng trùng.
+async function _applyStaffAdd(c){
+  const k=c.context||{}, f=k.fields||{};
+  if(!window._sbReady) throw new Error('đang mất kết nối máy chủ');
+  if(_findRowById(c.record_id)) return 'already';
+  const p=getPjGlobal(k.projectId); if(!p) throw new Error('Dự án này không còn (có thể đã bị xoá)');
+  const chk=function(r){ if(r && r.error && r.error.code!=='23505') throw r.error; };      // 23505 = đã ghi từ lần bấm trước
+  const findG=function(){ return (p.groups||[]).find(function(q){ return q.id===k.groupId; }); };
+  let g=findG();
+  if(!g){
+    if(!k.newGroup) throw new Error('Hạng mục này không còn (có thể đã bị xoá)');
+    chk(await _sb.from('groups').insert({ id:k.groupId, project_id:p.id, type:k.groupType||'', sort_order:(p.groups||[]).length, manual:true, dept:k.groupDept||'studio' }));
+    g=findG(); if(!g){ g={ id:k.groupId, type:k.groupType||'', _manual:true, dept:k.groupDept||'studio', rows:[] }; (p.groups=p.groups||[]).push(g); }
+  }
+  const mid=k.monthId||_monthOfPj(p)||D.activeMonth, cols=_staffAddCols(g.id, mid, k.chainId||gid(), f);
+  chk(await _sb.from('rows').insert(Object.assign({ id:c.record_id }, cols)));
+  let l=_findRowById(c.record_id);                                                          // realtime có thể đã thêm trước
+  if(!l){ g.rows=g.rows||[]; g.rows.push(_mapRowFromDb(Object.assign({ id:c.record_id, ot_note:'' }, cols))); l={ p:p, g:g, r:g.rows[g.rows.length-1] }; }
+  if(g.tlTaskId && f.staff){ const t=(p.tlTasks||[]).find(function(q){ return q.id===g.tlTaskId; });
+    if(t && (t.staff||[]).indexOf(f.staff)<0){ t.staff=(t.staff||[]).concat([f.staff]); if(typeof _sbUpsertTlTask==='function') _sbUpsertTlTask(p.id, t); } }
+  if(f.staff && f.staff!==c.submitted_by){ try{ _onStaffAssigned(p, g, l.r, f.staff, ''); }catch(e){} }
+  persistD();
+  try{ _sbAuditLog('create','rows',c.record_id,'Duyệt: '+(c.description||'')); }catch(e){}
+  return 'ok';
 }
 async function _staffProposeDone(pjId, gId, rId){
   var loc = _findRowLoc(pjId, gId, rId); if (!loc) return;
@@ -9786,7 +9928,7 @@ async function _applyStaffChange(c){
     }
     if (ctx.kind === 'staff_edit') {
       var f = ctx.fields || {};
-      ['status','qty','dateFrom','dateTo','staff'].filter(function(k){ return k in f; })   // 'staff' cuối cùng -> thông báo giao việc mang đủ thông tin mới
+      ['status','qty','tentative','upTime','dateFrom','dateTo','note','keijou','shiage','paperSize','staff'].filter(function(k){ return k in f; })   // 'staff' cuối cùng -> thông báo giao việc mang đủ thông tin mới
         .forEach(function(k){ updRow(loc.p.id, loc.g.id, loc.r.id, k, k === 'qty' ? (+f[k]||0) : f[k]); });
       _rerenderPj(loc.p.id);
       return 'ok';
@@ -9927,6 +10069,10 @@ function _onMyNotif(n){
     if (n.ref_id && e.editId === n.ref_id) { delete e.editId; e.fields = {}; e.old = {}; }
     if (n.ref_id && e.doneId === n.ref_id) { delete e.doneId; delete e.doneAt; }
     if (!e.editId && !e.doneId) delete window._myPending[n.row_id];
+    if (n.project_id) _rerenderPj(n.project_id);
+  }
+  if ((n.kind === 'approved' || n.kind === 'rejected') && n.ref_id && (window._myPendAdds||[]).some(function(q){ return q.id === n.ref_id; })) {
+    window._myPendAdds = window._myPendAdds.filter(function(q){ return q.id !== n.ref_id; });
     if (n.project_id) _rerenderPj(n.project_id);
   }
   _showNotifCenter();   // thông báo mới -> bảng tự bung ở góc trên bên phải
@@ -10173,7 +10319,7 @@ async function _revalidateAccount(){
       if (!document.getElementById('pwGate')) _promptForcePwChange();
     }
     if (d.role !== _sessRole()) { sessionStorage.setItem('splash_role', d.role); SYNC.role = d.role; }
-    if (oldPerms !== JSON.stringify(d.perms || {})) { try { applyRoleUI(d.role); renderAll(); } catch(e) {} }
+    if (oldPerms !== JSON.stringify(d.perms || {})) { try { applyRoleUI(d.role); document.body.classList.toggle('staff-mode', _isStaffMode()); await _loadMyPending(); renderAll(); } catch(e) {} }
     return true;
   } catch(e) { return true; }                                   // lỗi mạng / chưa có hàm: không chặn
 }
@@ -10580,7 +10726,8 @@ function renderGroups(p) {
       const bi = (b.tlTaskId != null && _tlIdxRG.has(b.tlTaskId)) ? _tlIdxRG.get(b.tlTaskId) : Infinity;
       return ai - bi;
     });
-  if (!groups.length) return `<tr><td colspan="${_kpiColHidden() ? 9 : (_isRatingCollapsed() ? 7 : 12)}" style="text-align:center;padding:20px;color:var(--gray4)">
+  const _pAdd = function(gid){ return _SM ? _pendAddRowsHtml(p.id, gid, _kpiColHidden() ? 9 : (_isRatingCollapsed() ? 7 : 12)) : ''; };
+  if (!groups.length) return _pAdd(null) + `<tr><td colspan="${_kpiColHidden() ? 9 : (_isRatingCollapsed() ? 7 : 12)}" style="text-align:center;padding:20px;color:var(--gray4)">
     Chưa có hạng mục — bấm <strong style="color:var(--navy)">＋ Thêm hạng mục</strong> ở trên</td></tr>`;
 
   // High-contrast alternating palette: strong difference between adjacent groups
@@ -10619,7 +10766,7 @@ function renderGroups(p) {
                     style="background:#dc2626; color:#fff; border:none; padding:4px 10px; border-radius:4px; font-size:11px; font-weight:500; cursor:pointer; font-family:inherit;">✕ Xóa hạng mục</button>
           </div>
         </td>
-      </tr>`;
+      </tr>` + _pAdd(g.id);
     }
     const gNew = rows.filter(r=>r.status==='new' && !r.isCarryRef && !r.tentative && _rowCountsIn(r,D.activeMonth)).reduce((s,r)=>s+(r.qty||0),0);
     const gRev = rows.filter(r=>r.status==='rev' && !r.isCarryRef && !r.tentative && _rowCountsIn(r,D.activeMonth)).reduce((s,r)=>s+(r.qty||0),0);
@@ -10755,7 +10902,7 @@ function renderGroups(p) {
                   <option value="A1"${r.paperSize==='A1'?' selected':''}>A1</option>
                   <option value="A2"${r.paperSize==='A2'?' selected':''}>A2</option>
                   <option value="A3"${r.paperSize==='A3'?' selected':''}>A3</option>
-                </select>`:''}
+                </select>${_pendBadge(_pd,'paperSize')}`:''}
               </div>`}
         </td>
         <td style="text-align:center;${cellDim}">
@@ -10789,19 +10936,19 @@ function renderGroups(p) {
                       : '<div style="font-size:9px;color:#2980b9;font-weight:700">⏳ Đang làm</div>'
                   ) : '')}
               <label style="display:flex;align-items:center;justify-content:center;gap:3px;font-size:8.5px;color:#7c3aed;margin-top:2px;cursor:pointer" title="Lịch dự kiến: thanh tiến độ hiện nét đứt">
-                <input type="checkbox" ${r.tentative?'checked':''} ${_SM?'disabled':''} style="width:11px;height:11px;margin:0;accent-color:#7c3aed"
+                <input type="checkbox" ${r.tentative?'checked':''} style="width:11px;height:11px;margin:0;accent-color:#7c3aed"
                   onchange="updRow('${p.id}','${g.id}','${r.id}','tentative',this.checked)"> Dự kiến
-              </label>
+              </label>${_pendBadge(_pd,'tentative')}
               <div style="display:flex;gap:5px;justify-content:center;margin-top:2px">
                 <label style="display:flex;align-items:center;gap:2px;font-size:8.5px;color:#0e7490;cursor:pointer" title="Sửa/làm HÌNH DẠNG (形状 keijou) — hiện chữ 形状 ra bảng koutei">
-                  <input type="checkbox" ${r.keijou?'checked':''} ${_SM?'disabled':''} style="width:11px;height:11px;margin:0;accent-color:#0e7490"
+                  <input type="checkbox" ${r.keijou?'checked':''} style="width:11px;height:11px;margin:0;accent-color:#0e7490"
                     onchange="updRow('${p.id}','${g.id}','${r.id}','keijou',this.checked);_refreshOverviewParts()"> 形状
                 </label>
                 <label style="display:flex;align-items:center;gap:2px;font-size:8.5px;color:#b45309;cursor:pointer" title="Sửa/làm HOÀN THIỆN vật liệu (仕上 shiage) — hiện chữ 仕上 ra bảng koutei">
-                  <input type="checkbox" ${r.shiage?'checked':''} ${_SM?'disabled':''} style="width:11px;height:11px;margin:0;accent-color:#b45309"
+                  <input type="checkbox" ${r.shiage?'checked':''} style="width:11px;height:11px;margin:0;accent-color:#b45309"
                     onchange="updRow('${p.id}','${g.id}','${r.id}','shiage',this.checked);_refreshOverviewParts()"> 仕上
                 </label>
-              </div>`
+              </div>${_pendBadge(_pd,'keijou')?'<div style="font-size:8px;color:#0e7490">形状'+_pendBadge(_pd,'keijou')+'</div>':''}${_pendBadge(_pd,'shiage')?'<div style="font-size:8px;color:#b45309">仕上'+_pendBadge(_pd,'shiage')+'</div>':''}`
           }
         </td>
         <td style="text-align:center;min-width:56px;${cellDim}">
@@ -10816,17 +10963,17 @@ function renderGroups(p) {
                   ${(_canSeeKPI() && _ti.label) ? `<div style="font-size:8.5px;font-weight:700;color:${_ti.color}">${_ti.label}</div>` : ''}
                 </div>`;
               })()
-            : `<input type="time" class="tbl-input" value="${r.upTime||''}" ${_SM?'disabled':''}
+            : `<input type="time" class="tbl-input" value="${r.upTime||''}"
                 title="Giờ UP đặc biệt — để trống nếu không có yêu cầu giờ cụ thể"
                 style="font-size:10px;padding:2px 4px;min-width:0;width:64px;${r.upTime?'border-color:#e74c3c;background:#fff0f0;color:#c0392b;font-weight:700':''}"
                 onchange="updRow('${p.id}','${g.id}','${r.id}','upTime',this.value);refreshStaffSched('${p.id}')">
-              ${r.upTime?`<div style="font-size:8px;color:#c0392b;font-weight:700">⚡${r.upTime}</div>`:''}`}
+              ${r.upTime?`<div style="font-size:8px;color:#c0392b;font-weight:700">⚡${r.upTime}</div>`:''}${_pendBadge(_pd,'upTime')}`}
         </td>
         <td style="${cellDim}">
           ${rIsDone
             ? `<span style="font-size:11px;color:${DONE_COLOR};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:inline-block;max-width:100%" title="${x(r.note||'')}">${x(r.note||'—')}</span>`
-            : `<input class="tbl-input" value="${x(r.note||'')}" ${_SM?'readonly':''} style="font-size:11px"
-                onchange="updRow('${p.id}','${g.id}','${r.id}','note',this.value)" placeholder="Ghi chú…">`}
+            : `<input class="tbl-input" value="${x(r.note||'')}" style="font-size:11px"
+                onchange="updRow('${p.id}','${g.id}','${r.id}','note',this.value)" placeholder="Ghi chú…">${_pendBadge(_pd,'note')}`}
         </td>
         <td class="tl-ot-col" style="text-align:center;${cellDim}">
           ${rIsDone
@@ -10900,8 +11047,8 @@ function renderGroups(p) {
         </td>
       </tr>`;
     }).join('');
-    return rowsHtml;
-  }).join('');
+    return rowsHtml + _pAdd(g.id);
+  }).join('') + _pAdd(null);
 }
 
 /* Staff schedule - 5-week Gantt calendar (start Mon of current week) */
@@ -11242,7 +11389,7 @@ function _confirmOldMonth(){
   if(ok) window._oldMonthOk[cur]=true;
   return ok;
 }
-async function addGroup(pjId) { if (_staffBlock()) return; if (!_confirmOldMonth()) return;
+async function addGroup(pjId) { if (_isStaffMode()) return _openStaffAdd(pjId, null); if (!_confirmOldMonth()) return;
   const p=getPj(pjId); if(!p) return;
   if(!p.groups) p.groups=[];
   p.groups.push({id:gid(),type:'',_manual:true,dept:(_activeDept()||'studio'),rows:[{id:gid(),status:'',staff:'',qty:0,note:'',ot:0,otNote:'',dateFrom:'',dateTo:'',upTime:'18:00',originMonth:D.activeMonth,chainId:gid(),rate0:0,rate1:0,rate2:0,rate3:0,rate4:0,rate5:0,rate6:0,rate7:0,rate8:0}]});
@@ -11268,7 +11415,7 @@ async function addGroup(pjId) { if (_staffBlock()) return; if (!_confirmOldMonth
     }
   }
 }
-async function addRow(pjId,gid2) { if (_staffBlock()) return; if (!_confirmOldMonth()) return;
+async function addRow(pjId,gid2) { if (_isStaffMode()) return _openStaffAdd(pjId, gid2); if (!_confirmOldMonth()) return;
   const p=getPj(pjId); if(!p) return;
   const g=(p.groups||[]).find(g=>g.id===gid2); if(!g) return;
   g.rows.push({id:gid(),status:'',staff:'',qty:0,note:'',ot:0,otNote:'',dateFrom:'',dateTo:'',upTime:'18:00',originMonth:D.activeMonth,chainId:gid(),rate0:0,rate1:0,rate2:0,rate3:0,rate4:0,rate5:0,rate6:0,rate7:0,rate8:0});

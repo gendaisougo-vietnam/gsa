@@ -29,6 +29,12 @@ grant insert (id, full_name, short_name, office, role, contract_end, sort_order,
               status, leave_date, avatar_url, emp_type, probation_start, probation_end)
   on public.staff to anon;
 
+-- Mã nhân viên (NV_buoc1): cho đọc, nếu đã có cột
+do $$ begin
+  if exists (select 1 from information_schema.columns where table_schema='public' and table_name='staff' and column_name='emp_code')
+  then grant select (emp_code) on public.staff to anon; end if;
+end $$;
+
 -- ── 3. accounts: không ai đọc/ghi trực tiếp nữa (chỉ qua hàm app_account_*) ──
 revoke all on public.accounts from anon;
 update public.accounts set pass_plain = null;   -- xoá mật khẩu dạng chữ còn sót

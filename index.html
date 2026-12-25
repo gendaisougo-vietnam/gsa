@@ -1697,6 +1697,7 @@ async function sbLoadAll() {
     { data: photoRows,   error: ePhotos },
     { data: orgUnitRows, error: eOrgU },
     { data: asgRows,     error: eAsg },
+    { data: codeRows },
   ] = await Promise.all([
     _sb.from('settings').select('id,staff_list,type_list,type_list_vn,type_list_intl,contact_list,contact_list_vn,holidays,active_month,leaving_warn_days').single(),
     _sb.from('months').select('*'),
@@ -1711,6 +1712,8 @@ async function sbLoadAll() {
     _sbSelectPhotosPaged(),
     _sb.from('org_units').select('*'),
     _sb.from('assignments').select('*'),
+    // Mã nhân viên: hỏi RIÊNG — chưa chạy SQL bước 1 thì chỉ truy vấn này lỗi, phần còn lại vẫn tải bình thường
+    _sb.from('staff').select('id,emp_code').then(function(r){ return r || {}; }, function(){ return {}; }),
   ]);
   // DEBUG — xem console để kiểm tra RLS và data
   console.group('[sbLoadAll] Supabase fetch results');
@@ -1753,9 +1756,10 @@ async function sbLoadAll() {
     months: {},
   };
   const staffById = {};
+  const _codeById = {}; (codeRows||[]).forEach(function(c){ _codeById[c.id] = c.emp_code || ''; });
   window._sbStaffIdByName = {};
   for (const s of (staffRows || [])) {
-    staffById[s.id] = s;
+    staffById[s.id] = s; s.emp_code = _codeById[s.id] || '';
     window._sbStaffIdByName[s.full_name] = s.id;
     result.settings.staffProfiles[s.full_name] = {
       role: s.role, salaryGross: s.salary_gross, salaryNet: s.salary_net,
@@ -15245,7 +15249,7 @@ function openRenameStaff(name){
   if (window._viewOnly || window._viewOnlyMode) { toast('⚠️ Chế độ chỉ xem — không đổi được'); return; }
   let n=0; Object.values(D.months||{}).forEach(function(m){ [...(m.projects||[]),...(m.projectsVN||[])].forEach(function(p){ (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){ if(r.staff===name) n++; }); }); }); });
   showModal('<div style="font-weight:700;font-size:15px;color:var(--navy);margin-bottom:4px">✏ Đổi tên nhân sự</div>'
-    + '<div style="font-size:12px;color:#6b7280;margin-bottom:12px;line-height:1.6">Tên hiện tại: <b>'+x(name)+'</b><br>Tên mới sẽ thay ở mọi tháng ('+n+' dòng công việc), lịch, phân công, tài khoản đăng nhập. Lương, ngày nghỉ, ảnh giữ nguyên.</div>'
+    + '<div style="font-size:12px;color:#6b7280;margin-bottom:12px;line-height:1.6">Tên hiện tại: <b>'+x(name)+'</b>'+(_empCode(name)?' · Mã <b>'+x(_empCode(name))+'</b> (giữ nguyên)':'')+'<br>Tên mới sẽ thay ở mọi tháng ('+n+' dòng công việc), lịch, phân công, tài khoản đăng nhập. Lương, ngày nghỉ, ảnh giữ nguyên.</div>'
     + '<input id="renameStaffInp" value="'+x(name)+'" placeholder="vd: SGN タオ" style="width:100%;padding:9px 10px;border:1px solid #d1d5db;border-radius:6px;font-family:inherit;font-size:14px;box-sizing:border-box" onkeydown="if(event.key===\'Enter\')document.getElementById(\'renameStaffBtn\').click()">'
     + '<div style="font-size:11px;color:#6b7280;margin-top:5px">Nên bắt đầu bằng <b>HAN</b> hoặc <b>SGN</b> để phần mềm nhận đúng văn phòng.</div>'
     + '<div id="renameStaffErr" style="font-size:12px;color:#dc2626;min-height:18px;margin-top:6px"></div>'
@@ -15343,6 +15347,17 @@ function _renameStaffLocal(o,n){
   Object.values(D.staffById||{}).forEach(function(z){ if(z && z.full_name===o) z.full_name=n; });
   const M=window._sbStaffIdByName; if(M && M[o]){ M[n]=M[o]; delete M[o]; }
   persistD();
+}
+// Mã nhân viên (NV001…) — do máy chủ cấp 1 lần, không đổi. Chưa có thì trả '' và không hiện gì.
+function _empCode(name){
+  const id=(window._sbStaffIdByName||{})[name], z=id && (D.staffById||{})[id];
+  if(z && z.emp_code) return z.emp_code;
+  const y=Object.values(D.staffById||{}).find(function(k){ return k && k.full_name===name; });
+  return (y && y.emp_code) || '';
+}
+function _empCodeHtml(name){
+  const c=_empCode(name);
+  return c ? '<span class="emp-code" title="Mã nhân viên — cố định, không đổi khi sửa tên" style="display:inline-block;margin-right:6px;padding:3px 9px;background:#F3F4F6;color:#374151;border:0.5px solid #D1D5DB;font-size:11px;font-weight:700;border-radius:99px;letter-spacing:.5px;vertical-align:middle">'+x(c)+'</span>' : '';
 }
 async function saveStaffAssignment(name){
   // FIX QA (E2): chuyển phòng là thay đổi cơ cấu — chặn chế độ chỉ-xem và yêu cầu quyền quản lý.
@@ -15500,7 +15515,7 @@ async function confirmAddStaff(){
   closeModal();
   if(typeof renderStaffPage==='function') renderStaffPage();
   var po=document.getElementById('pageOrg'); if(po && po.style.display!=='none' && typeof renderOrgChart==='function') renderOrgChart();
-  if(typeof toast==='function') toast('✓ Đã thêm nhân sự thử việc: '+name);
+  if(typeof toast==='function') toast('✓ Đã thêm nhân sự thử việc: '+name+(_empCode(name)?' — mã '+_empCode(name):''));
   try{ _sbAuditLog('create','staff',name,'Thêm nhân sự mới (thử việc): '+name); }catch(e){}
 }
 
@@ -15980,7 +15995,7 @@ function renderStaffPage() {
           ${renderAvatarHtml(s, 128)}
           <div style="flex:1; min-width:0; display:flex; flex-direction:column; justify-content:space-between;">
             <div>
-              <div style="font-size:20px; font-weight:500; color:#111827; line-height:1.2; margin-bottom:6px; word-break:break-word;">${x(s)}</div>
+              <div style="font-size:20px; font-weight:500; color:#111827; line-height:1.2; margin-bottom:6px; word-break:break-word;" title="${_empCode(s)?'Mã NV: '+x(_empCode(s)):''}">${x(s)}${_empCode(s)?` <span class="emp-code" style="font-size:10.5px;font-weight:600;color:#9ca3af;letter-spacing:.4px;white-space:nowrap">${x(_empCode(s))}</span>`:''}</div>
               ${(function(){var _tt=_staffTitleText(s);return '<div style="color:#6b7280; font-size:13px; font-style:'+(_tt?'normal':'italic')+'; line-height:1.3;">'+(_tt?x(_tt):'Chức vụ chưa cập nhật')+'</div>';})()}
               ${(leaveToday || isStaffLeaving(s) || isProbation(s)) ? `
                 <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;">
@@ -17112,7 +17127,7 @@ function renderStaffDetailModalContent(s) {
         <div title="Chức danh lấy từ ô 'Chức danh' trong Cập nhật phân công bên dưới"
           style="color:#6b7280; font-size:13px; font-style:${(_curTitle||_roleTxt)?'normal':'italic'}; margin-bottom:8px; line-height:1.3;">${(_curTitle||_roleTxt) ? x(_curTitle||_roleTxt) : 'Chức vụ chưa cập nhật'}</div>
         <div>
-          <span style="display:inline-block; padding:3px 10px; background:${_avt.bg}; color:${_avt.text}; font-size:11px; font-weight:600; border-radius:99px; letter-spacing:0.5px;">${_office}</span>
+          ${_empCodeHtml(s)}<span style="display:inline-block; padding:3px 10px; background:${_avt.bg}; color:${_avt.text}; font-size:11px; font-weight:600; border-radius:99px; letter-spacing:0.5px;">${_office}</span>
           ${isProbation(s) ? `<span style="margin-left:6px">${_probationBadgeHtml(s)}</span>` : ''}
           ${leaveToday ? `<span style="display:inline-block; margin-left:6px; padding:3px 10px; background:#fee2e2; color:#991b1b; font-size:11px; font-weight:600; border-radius:99px;">🏖 Nghỉ hôm nay</span>` : ''}
           ${isStaffLeaving(s) ? (() => {

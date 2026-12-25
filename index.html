@@ -3320,7 +3320,7 @@ function _groupInDept(g){ const d=_activeDept(); return d===null ? true : ((g&&g
 function _paperBreakdown(p){
   const b={A1:0,A2:0,A3:0,khac:0};
   (p&&p.groups||[]).forEach(function(g){ if((g.dept||'studio')!=='intl') return;
-    (g.rows||[]).forEach(function(r){ if(r.isCarryRef||r.tentative) return; const k=(r.paperSize||''); if(k==='A1'||k==='A2'||k==='A3') b[k]+=(r.qty||0); else b.khac+=(r.qty||0); }); });
+    (g.rows||[]).forEach(function(r){ if(r.isCarryRef||r.tentative||!_rowCountsIn(r,D.activeMonth)) return; const k=(r.paperSize||''); if(k==='A1'||k==='A2'||k==='A3') b[k]+=(r.qty||0); else b.khac+=(r.qty||0); }); });
   return b;
 }
 function _paperBreakdownMany(pjs){
@@ -3339,7 +3339,7 @@ function _paperBreakdownHtml(b, big){
 function _paperBreakdownStatus(pjs, status){
   const b={A1:0,A2:0,A3:0,khac:0};
   (pjs||[]).forEach(function(p){ (p.groups||[]).forEach(function(g){ if((g.dept||'studio')!=='intl') return;
-    (g.rows||[]).forEach(function(r){ if(r.isCarryRef||r.tentative) return; if(r.status!==status) return; const k=(r.paperSize||''); if(k==='A1'||k==='A2'||k==='A3') b[k]+=(r.qty||0); else b.khac+=(r.qty||0); }); }); });
+    (g.rows||[]).forEach(function(r){ if(r.isCarryRef||r.tentative||!_rowCountsIn(r,D.activeMonth)) return; if(r.status!==status) return; const k=(r.paperSize||''); if(k==='A1'||k==='A2'||k==='A3') b[k]+=(r.qty||0); else b.khac+=(r.qty||0); }); }); });
   return b;
 }
 // Dòng gọn "A1 8 · A3 2" — chỉ khổ có số (>0). Dùng trong box xanh/vàng (chữ trắng).
@@ -11196,7 +11196,19 @@ function refreshStaffSched(pjId) {
   }
 }
 
-async function addGroup(pjId) { if (_staffBlock()) return;
+// Thêm việc khi đang mở tab THÁNG CŨ -> số mai bị tính vào tháng cũ (12/2026: 2 việc T12 nhập nhầm ở tab T7, T11).
+// Hỏi lại trước khi thêm. Mỗi tab tháng chỉ hỏi 1 lần/phiên nếu đã đồng ý.
+window._oldMonthOk = window._oldMonthOk || {};
+function _confirmOldMonth(){
+  const mids=Object.keys(D.months||{}).sort(), last=mids[mids.length-1], cur=D.activeMonth;
+  if(!last || cur>=last || window._oldMonthOk[cur]) return true;
+  const ok=confirm('⚠ Anh đang mở tab ' + monthLabel(cur) + ', không phải tháng mới nhất (' + monthLabel(last) + ').\n\n'
+    + 'Số mai của việc sắp thêm sẽ TÍNH VÀO ' + monthLabel(cur) + '.\n\n'
+    + 'OK = vẫn thêm vào ' + monthLabel(cur) + '\nHuỷ = không thêm, để chuyển sang đúng tab tháng');
+  if(ok) window._oldMonthOk[cur]=true;
+  return ok;
+}
+async function addGroup(pjId) { if (_staffBlock()) return; if (!_confirmOldMonth()) return;
   const p=getPj(pjId); if(!p) return;
   if(!p.groups) p.groups=[];
   p.groups.push({id:gid(),type:'',_manual:true,dept:(_activeDept()||'studio'),rows:[{id:gid(),status:'',staff:'',qty:0,note:'',ot:0,otNote:'',dateFrom:'',dateTo:'',upTime:'18:00',originMonth:D.activeMonth,chainId:gid(),rate0:0,rate1:0,rate2:0,rate3:0,rate4:0,rate5:0,rate6:0,rate7:0,rate8:0}]});
@@ -11222,7 +11234,7 @@ async function addGroup(pjId) { if (_staffBlock()) return;
     }
   }
 }
-async function addRow(pjId,gid2) { if (_staffBlock()) return;
+async function addRow(pjId,gid2) { if (_staffBlock()) return; if (!_confirmOldMonth()) return;
   const p=getPj(pjId); if(!p) return;
   const g=(p.groups||[]).find(g=>g.id===gid2); if(!g) return;
   g.rows.push({id:gid(),status:'',staff:'',qty:0,note:'',ot:0,otNote:'',dateFrom:'',dateTo:'',upTime:'18:00',originMonth:D.activeMonth,chainId:gid(),rate0:0,rate1:0,rate2:0,rate3:0,rate4:0,rate5:0,rate6:0,rate7:0,rate8:0});
@@ -12606,7 +12618,9 @@ async function cloneProjectFromHistory(srcPj, srcMonthId) {
       tentative: !!r.tentative, keijou: !!r.keijou, shiage: !!r.shiage, paperSize: r.paperSize || '',
       // GIỮ THÁNG TẠO GỐC: số mai của dòng lịch sử KHÔNG tính vào tháng đang tải về.
       // Ưu tiên originMonth cũ -> tháng UP (doneAt) -> tháng nguồn tải về.
-      originMonth: (r.originMonth || (r.doneAt ? String(r.doneAt).slice(0,7) : (srcMonthId || D.activeMonth))), chainId: gid(),
+      // NGOẠI LỆ: dòng DỰ KIẾN chưa UP không được tháng gốc nào tính -> thuộc tháng đang tải về,
+      // nếu không, lúc bỏ dấu "Dự kiến" số mai sẽ không được tháng nào tính (目黒区南3丁目, 12/2026).
+      originMonth: (r.tentative && !r.doneAt) ? D.activeMonth : (r.originMonth || (r.doneAt ? String(r.doneAt).slice(0,7) : (srcMonthId || D.activeMonth))), chainId: gid(),
       rate0:r.rate0||0,rate1:r.rate1||0,rate2:r.rate2||0,rate3:r.rate3||0,rate4:r.rate4||0,rate5:r.rate5||0,
       rate6:r.rate6||0,rate7:r.rate7||0,rate8:r.rate8||0,rate9:r.rate9||0,rate10:r.rate10||0,
       rate11:r.rate11||0,rate12:r.rate12||0,rate13:r.rate13||0,rate14:r.rate14||0,rate15:r.rate15||0,

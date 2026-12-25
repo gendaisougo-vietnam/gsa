@@ -2749,7 +2749,7 @@ function _staffMonthlyTotals(name, n){
   var mids=Object.keys(D.months||{}).sort().slice(-n);
   return mids.map(function(mid){
     var m=D.months[mid], tot=0;
-    [...(m.projects||[]),...(m.projectsVN||[])].forEach(function(p){ (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){ if(r.staff===name && !r.isCarryRef && !r.tentative) tot+=(r.qty||0); }); }); });
+    [...(m.projects||[]),...(m.projectsVN||[])].forEach(function(p){ (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){ if(r.staff===name) tot+=_qtyOf(r,mid); }); }); });
     return {mid:mid, v:tot};
   });
 }
@@ -3541,6 +3541,36 @@ function _rowCountsIn(r, forMonth){
     return om===fm;
   }
   return true;
+}
+// Số mai của 1 dòng được TÍNH vào tháng `mid` — dùng chung cho MỌI thống kê (tổng, theo người, theo hạng mục).
+// Không tính: dòng kéo sang (đã tính ở tháng gốc), dòng dự kiến, dòng tháng khác (tải từ lịch sử).
+function _qtyOf(r, mid){ return (!r || r.isCarryRef || r.tentative || !_rowCountsIn(r, mid)) ? 0 : (+r.qty || 0); }
+// Bản sao từ lịch sử (đã có đủ OT/điểm ở tháng gốc) -> bỏ khỏi thống kê OT/điểm để không tính 2 lần
+function _isDupRow(r, mid){ return !r.isCarryRef && !_rowCountsIn(r, mid); }
+// Tự rà các việc có nguy cơ tính SÓT / TRÙNG / SAI THÁNG liên quan tới tháng `mid`
+function _auditSoMai(mid){
+  const all=[], out=[], mids=Object.keys(D.months||{}).sort();
+  mids.forEach(function(m){ const M=D.months[m]||{}; [...(M.projects||[]),...(M.projectsVN||[])].forEach(function(p){
+    (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){ all.push({m:m,p:p,g:g,r:r}); }); }); }); });
+  const key=function(p){ return (p.nameJP||'')+'|'+(p.nameVN||''); };
+  const add=function(n,kind,msg){ out.push({kind:kind, pj:(n.p.nameVN||n.p.nameJP||'—'), item:(n.g.type||'—'), staff:(n.r.staff||'—'), status:n.r.status, qty:+n.r.qty||0, m:n.m, dateTo:n.r.dateTo||'', msg:msg}); };
+  all.forEach(function(n){
+    const r=n.r;
+    if(!(+r.qty>0) || r.isCarryRef || r.tentative || (r.status!=='new' && r.status!=='rev')) return;
+    if(!_rowCountsIn(r,n.m)){
+      if(n.m!==mid) return;
+      const co=all.some(function(b){ return b.m===r.originMonth && _qtyOf(b.r,b.m)===(+r.qty) && key(b.p)===key(n.p) && (b.g.type||'')===(n.g.type||'')
+        && b.r.staff===r.staff && b.r.status===r.status && (b.r.dateTo||'')===(r.dateTo||''); });
+      if(!co) add(n,'sot','không tháng nào tính (ghi tháng gốc '+monthLabel(r.originMonth)+' nhưng tháng đó không có)');
+      return;
+    }
+    const dm=String(r.dateTo||'').slice(0,7);
+    if(dm>n.m && D.months[dm] && (n.m===mid || dm===mid) && !all.some(function(b){ return b.m>n.m && r.chainId && b.r.chainId===r.chainId; }))
+      add(n,'nham','nhập ở tab '+monthLabel(n.m)+' nhưng lịch là '+monthLabel(dm)+' — đang tính vào '+monthLabel(n.m));
+    if(n.m===mid && r.dateTo && (n.g.rows||[]).some(function(b){ return b!==r && b.isCarryRef && b.chainId!==r.chainId && b.staff===r.staff && b.status===r.status && (b.dateFrom||'')===(r.dateFrom||'') && b.dateTo===r.dateTo; }))
+      add(n,'trung','giống hệt một việc kéo từ tháng trước — có thể tính 2 lần');
+  });
+  return out;
 }
 function totalNew(p, forMonth) {
   const fm = forMonth || D.activeMonth;
@@ -4957,7 +4987,7 @@ function renderHeroStats(ci) {
   const smPerf = {};
   D.settings.staffList.forEach(s => smPerf[s] = 0);
   pjs.forEach(p => {
-    (p.groups||[]).flatMap(g => g.rows||[]).forEach(r => { if(r.staff && smPerf[r.staff] !== undefined) smPerf[r.staff] += (r.qty||0); });
+    (p.groups||[]).flatMap(g => g.rows||[]).forEach(r => { if(r.staff && smPerf[r.staff] !== undefined) smPerf[r.staff] += _qtyOf(r,D.activeMonth); });
     (p.records||[]).forEach(r => { if(r.staff && smPerf[r.staff] !== undefined) smPerf[r.staff] += (r.qty||0); });
   });
   const maxPerf = Math.max(1, ...Object.values(smPerf));
@@ -5624,7 +5654,7 @@ function _liveGatherByKey(key){
       else { ['client','buildingType','scope','area','contact','constructionStart','constructionEnd','office'].forEach(function(f){ if(!info[f] && p[f]) info[f]=p[f]; }); }
       months[mid]=1;
       (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){
-        if(r.isCarryRef||r.tentative) return;
+        if(r.isCarryRef||r.tentative||!_rowCountsIn(r,mid)) return;
         if(!r.staff && !(r.qty>0) && !r.dateTo && !r.dateFrom) return;
         var kk=(g.type||'')+'|'+(r.staff||'')+'|'+(g.dept||'studio');
         if(!items[kk]) items[kk]={type:g.type||'',staff:r.staff||'',dept:g.dept||'studio',n:0,rev:0,cnt:0,months:{}};
@@ -6121,14 +6151,14 @@ function renderMonthOverview(ci) {
   D.settings.staffList.forEach(s=>otMap[s]=0);
   pjs.forEach(p=>{
     (p.otLog||[]).forEach(e=>{if(otMap[e.staff]!==undefined)otMap[e.staff]+=(e.hours||0);});
-    (p.groups||[]).filter(_groupInDept).flatMap(g=>g.rows||[]).forEach(r=>{if(r.staff&&r.ot>0&&otMap[r.staff]!==undefined)otMap[r.staff]+=(r.ot||0);});
+    (p.groups||[]).filter(_groupInDept).flatMap(g=>g.rows||[]).forEach(r=>{if(r.staff&&r.ot>0&&otMap[r.staff]!==undefined&&!_isDupRow(r,D.activeMonth))otMap[r.staff]+=(r.ot||0);});
   });
   const staffWithOT=D.settings.staffList.filter(s=>otMap[s]>0);
 
   const smPerf={};
   D.settings.staffList.forEach(s=>smPerf[s]=0);
   pjs.forEach(p=>{
-    (p.groups||[]).filter(_groupInDept).flatMap(g=>g.rows||[]).forEach(r=>{ if(r.staff&&smPerf[r.staff]!==undefined) smPerf[r.staff]+=(r.qty||0); });
+    (p.groups||[]).filter(_groupInDept).flatMap(g=>g.rows||[]).forEach(r=>{ if(r.staff&&smPerf[r.staff]!==undefined) smPerf[r.staff]+=_qtyOf(r,D.activeMonth); });
     (p.records||[]).forEach(r=>{ if(r.staff&&smPerf[r.staff]!==undefined) smPerf[r.staff]+=(r.qty||0); });
   });
   const maxPerf=Math.max(1,...Object.values(smPerf));
@@ -8855,7 +8885,7 @@ function getStaffMonthlyKPIs(staffName, section) {
     let otH = 0;
     pjs.forEach(p => {
       (p.groups||[]).flatMap(g=>g.rows||[]).forEach(r => {
-        if (r.staff === staffName) {
+        if (r.staff === staffName && !_isDupRow(r, mid)) {   // bản sao từ lịch sử: điểm/OT đã tính ở tháng gốc
           rows.push(r);
           otH += (r.ot || 0);
         }
@@ -8863,7 +8893,7 @@ function getStaffMonthlyKPIs(staffName, section) {
       (p.otLog||[]).forEach(e => { if (e.staff===staffName) otH += (e.hours||0); });
     });
     if (rows.length) {
-      const kpi = calcKPI(rows, section, otH, rows.reduce((s,r)=>s+(r.qty||0),0), 1);
+      const kpi = calcKPI(rows, section, otH, rows.reduce((s,r)=>s+_qtyOf(r,mid),0), 1);
       result.push({mid, kpi, rows: rows.length, ot: otH});
     }
   });
@@ -13944,11 +13974,12 @@ function getStaffStatsBetween(name, fromDate, toDate) {
           if (r.staff !== name || r.tentative) return;   // dòng DỰ KIẾN: không tính số mai
           const refDate = r.doneAt ? r.doneAt.slice(0,10) : (r.dateTo || '');
           if (refDate && (refDate < fromDate || refDate > toDate)) return;
-          const qty = r.qty || 0;
+          if (_isDupRow(r, mid)) return;                 // bản sao từ lịch sử -> đã tính ở tháng gốc
+          const qty = _qtyOf(r, mid);
           if (r.status === 'new') stats.totalNew += qty;
           else if (r.status === 'rev') stats.totalRev += qty;
           stats.totalOTHours += r.ot || 0;
-          if (r.doneAt) {
+          if (r.doneAt && !r.isCarryRef) {               // dòng kéo sang: lần UP đã đếm ở dòng gốc
             stats.upTotal++;
             if (r.upScore === 10) stats.upEarly++;
             else if (r.upScore != null && r.upScore >= 5) stats.upOnTime++;
@@ -14031,7 +14062,8 @@ function getStaffMonthBreakdown(staffName, fromDate, toDate) {
           if (row.staff !== staffName || row.tentative) return;   // dòng DỰ KIẾN: không tính
           const refDate = row.doneAt ? row.doneAt.slice(0,10) : (row.dateTo || '');
           if (refDate && (refDate < fromDate || refDate > toDate)) return;
-          const qty = row.qty || 0;
+          if (_isDupRow(row, mid)) return;
+          const qty = _qtyOf(row, mid);
           if (row.status === 'new') n += qty;
           else if (row.status === 'rev') r += qty;
           ot += row.ot || 0;
@@ -14964,8 +14996,8 @@ function getStaffStats(name) {
     for(let i=0;i<9;i++) rSums['rate'+i+'Sum']=0;
     [...(m.projects||[]),...(m.projectsVN||[])].forEach(p=>{
       (p.groups||[]).flatMap(g=>g.rows||[]).forEach(r=>{
-        if(r.staff===name){
-          if(r.status==='new') mn+=(r.qty||0); else mr+=(r.qty||0);
+        if(r.staff===name && !_isDupRow(r,mid)){
+          if(r.status==='new') mn+=_qtyOf(r,mid); else mr+=_qtyOf(r,mid);
           mot+=(r.ot||0);
           let hasRating=false;
           for(let i=0;i<9;i++){if(r['rate'+i]){hasRating=true;rSums['rate'+i+'Sum']+=(r['rate'+i]||0);}}
@@ -15204,6 +15236,113 @@ function _staffSbId(name){
     if(sid){ (window._sbStaffIdByName=window._sbStaffIdByName||{})[name]=sid; }  // vá lại map cho lần sau
   }
   return sid||null;
+}
+// ── ĐỔI TÊN NHÂN SỰ ──────────────────────────────────────────────────────────
+// Tên là KHOÁ nối người với công việc (rows.staff, tl_tasks.staff, tài khoản, thông báo…) nên phải đổi ở mọi nơi.
+// Lỗi giữa chừng -> trả lại tên cũ ở các bảng đã đổi, không để dở dang.
+function openRenameStaff(name){
+  if (!_isAdmin()) { toast('🔒 Chỉ quản trị viên được đổi tên nhân sự'); return; }
+  if (window._viewOnly || window._viewOnlyMode) { toast('⚠️ Chế độ chỉ xem — không đổi được'); return; }
+  let n=0; Object.values(D.months||{}).forEach(function(m){ [...(m.projects||[]),...(m.projectsVN||[])].forEach(function(p){ (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){ if(r.staff===name) n++; }); }); }); });
+  showModal('<div style="font-weight:700;font-size:15px;color:var(--navy);margin-bottom:4px">✏ Đổi tên nhân sự</div>'
+    + '<div style="font-size:12px;color:#6b7280;margin-bottom:12px;line-height:1.6">Tên hiện tại: <b>'+x(name)+'</b><br>Tên mới sẽ thay ở mọi tháng ('+n+' dòng công việc), lịch, phân công, tài khoản đăng nhập. Lương, ngày nghỉ, ảnh giữ nguyên.</div>'
+    + '<input id="renameStaffInp" value="'+x(name)+'" placeholder="vd: SGN タオ" style="width:100%;padding:9px 10px;border:1px solid #d1d5db;border-radius:6px;font-family:inherit;font-size:14px;box-sizing:border-box" onkeydown="if(event.key===\'Enter\')document.getElementById(\'renameStaffBtn\').click()">'
+    + '<div style="font-size:11px;color:#6b7280;margin-top:5px">Nên bắt đầu bằng <b>HAN</b> hoặc <b>SGN</b> để phần mềm nhận đúng văn phòng.</div>'
+    + '<div id="renameStaffErr" style="font-size:12px;color:#dc2626;min-height:18px;margin-top:6px"></div>'
+    + '<div class="modal-ft" style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px"><button class="btn" onclick="closeModal()">Hủy</button>'
+    + '<button class="btn btn-gold" id="renameStaffBtn">💾 Đổi tên</button></div>');
+  const btn=document.getElementById('renameStaffBtn'), inp=document.getElementById('renameStaffInp'), err=document.getElementById('renameStaffErr');
+  setTimeout(function(){ try{ inp.focus(); inp.select(); }catch(e){} },60);
+  btn.onclick=async function(){
+    const nn=String(inp.value||'').replace(/\s+/g,' ').trim(), bad=_renameStaffCheck(name,nn);
+    if(bad){ err.textContent=bad; return; }
+    btn.disabled=true; btn.textContent='Đang đổi…'; err.textContent='';
+    try{
+      await _renameStaff(name,nn);
+      closeModal(); toast('✓ Đã đổi tên: '+name+' → '+nn,4500);
+      try{ renderAll(); }catch(e){} try{ renderStaffPage(); }catch(e){}
+      try{ const po=document.getElementById('pageOrg'); if(po && po.style.display!=='none') renderOrgChart(); }catch(e){}
+      if(_detailModalStaff===name){ _detailModalStaff=nn; refreshStaffDetailModal(); }
+    }catch(e){ btn.disabled=false; btn.textContent='💾 Đổi tên'; err.textContent='Chưa đổi được: '+(e&&e.message||e); }
+  };
+}
+function _renameStaffCheck(o,n){
+  if(!n) return 'Hãy nhập tên mới.';
+  if(n===o) return 'Tên mới giống tên cũ.';
+  if(/['"<>\\`&]/.test(n)) return 'Tên không được chứa các ký tự \' " < > & \\ `';
+  const has=(D.settings.staffList||[]).indexOf(n)>=0 || !!(D.settings.staffProfiles||{})[n] || Object.values(D.staffById||{}).some(function(z){ return z && z.full_name===n; });
+  return has ? 'Đã có nhân sự tên "'+n+'".' : '';
+}
+async function _renameStaff(o,n){
+  if(!window._sbReady) throw new Error('đang mất kết nối máy chủ, thử lại sau.');
+  const must=function(res){ if(res && res.error) throw new Error(res.error.message||String(res.error)); return res; };
+  // Đọc tài khoản TRƯỚC: không đọc được thì dừng ngay khi chưa đổi gì
+  let accs, viaRpc=true;
+  try{ accs=(await _rpc('app_accounts_list',{p_token:_authToken()}))||[]; }
+  catch(e){ if(!_rpcMissing(e)) throw e; viaRpc=false; const noTk=!!e.__noToken; const q=await _sb.from('accounts').select('id,code,display_name,role,permissions');
+    if(q.error) throw new Error('không đọc được bảng tài khoản. Hãy đăng xuất, đăng nhập lại rồi thử lại.'); accs=q.data||[];
+    // bảng tài khoản đã khoá có thể trả về RỖNG thay vì báo lỗi -> không chắc thì không đổi (kẻo nhân viên đăng nhập không khớp tên)
+    if(!accs.length && noTk) throw new Error('phiên đăng nhập cũ, không đọc được tài khoản. Hãy đăng xuất, đăng nhập lại rồi thử lại.'); }
+  accs=accs.filter(function(a){ return a.display_name===o; });
+  const tl=(must(await _sb.from('tl_tasks').select('id,staff').contains('staff',[o])).data)||[];
+  const pend=((must(await _sb.from('pending_changes').select('id,context').eq('status','pending')).data)||[]).filter(function(c){ return c.context && c.context.fields && c.context.fields.staff===o; });
+  if(tl.length>=1000 || pend.length>=1000) throw new Error('quá nhiều dữ liệu để đổi an toàn trong 1 lần, hãy báo lại để xử lý.');
+  const dup=must(await _sb.from('rows').select('id',{count:'exact',head:true}).eq('staff',n));
+  if(dup.count>0) throw new Error('đã có '+dup.count+' dòng công việc ghi tên "'+n+'" — đổi sẽ gộp lẫn 2 người. Hãy chọn tên khác.');
+  if(!window._sbSettingsId) throw new Error('chưa tải xong cài đặt, hãy F5 rồi thử lại.');
+  const st0=(must(await _sb.from('settings').select('staff_list,contact_list_vn').eq('id',window._sbSettingsId).single()).data)||{};
+  const cols=[['rows','staff'],['rows','ack_by'],['projects','main_staff'],['projects','main_staff_intl'],['projects','contact'],['notifications','to_staff'],['pending_changes','submitted_by']];
+  const swap=function(a,f,t){ return (a||[]).map(function(v){ return v===f?t:v; }); };
+  const steps=[];
+  steps.push(async function(f,t){ const q=must(await _sb.from('staff').update({full_name:t}).eq('full_name',f).select('id')); if(!q.data || q.data.length!==1) throw new Error('không tìm thấy "'+f+'" trong danh sách nhân sự.'); });
+  for(const c of cols){
+    // Tên mới đã có sẵn ở cột này (vd trùng tên người liên hệ) -> chỉ động đúng các dòng của tên cũ, để lúc hoàn lại không đổi lây
+    let ids=null;
+    if((must(await _sb.from(c[0]).select('id',{count:'exact',head:true}).eq(c[1],n)).count||0)>0){
+      ids=((must(await _sb.from(c[0]).select('id').eq(c[1],o)).data)||[]).map(function(z){ return z.id; });
+      if(ids.length>=1000) throw new Error('quá nhiều dữ liệu để đổi an toàn trong 1 lần, hãy báo lại để xử lý.');
+      if(!ids.length) continue;
+    }
+    steps.push(async function(f,t){ const v={}; v[c[1]]=t; const q=_sb.from(c[0]).update(v); must(await (ids?q.in('id',ids):q.eq(c[1],f))); });
+  }
+  // tl_tasks: gom các mục có cùng danh sách người để đỡ gọi từng dòng
+  const tg={}; tl.forEach(function(k){ const j=JSON.stringify(k.staff); (tg[j]=tg[j]||{staff:k.staff,ids:[]}).ids.push(k.id); });
+  Object.values(tg).forEach(function(k){ for(let i=0;i<k.ids.length;i+=80){ const part=k.ids.slice(i,i+80);
+    steps.push(async function(f,t){ must(await _sb.from('tl_tasks').update({staff:(t===n?swap(k.staff,o,n):k.staff)}).in('id',part)); }); } });
+  pend.forEach(function(c){ steps.push(async function(f,t){ const cx=JSON.parse(JSON.stringify(c.context)); cx.fields.staff=t; must(await _sb.from('pending_changes').update({context:cx}).eq('id',c.id)); }); });
+  accs.forEach(function(a){ steps.push(async function(f,t){
+    if(viaRpc) await _rpc('app_account_save',{p_token:_authToken(),p_id:a.id,p_code:a.code,p_name:t,p_role:a.role||'custom',p_perms:a.permissions||{},p_pw:null});
+    else must(await _sb.from('accounts').update({display_name:t}).eq('id',a.id)); }); });
+  steps.push(async function(f,t){ const A=st0.staff_list||D.settings.staffList, C=st0.contact_list_vn||D.settings.contactListVN||[];
+    must(await _sb.from('settings').update(t===n?{staff_list:swap(A,o,n),contact_list_vn:swap(C,o,n)}:{staff_list:A,contact_list_vn:C}).eq('id',window._sbSettingsId)); });
+  let done=0;
+  try{
+    for(;done<steps.length;done++) await steps[done](o,n);
+    const left=must(await _sb.from('rows').select('id',{count:'exact',head:true}).eq('staff',o));
+    if(left.count>0) throw new Error('còn '+left.count+' dòng công việc chưa đổi được.');
+  }catch(e){
+    // bước đang lỗi cũng hoàn lại, phòng khi đã ghi rồi mới mất mạng; lỗi hoàn lại thì báo rõ
+    let undo=0;
+    for(let i=Math.min(done,steps.length-1);i>=0;i--){ try{ await steps[i](n,o); }catch(e2){ if(i<done) undo++; } }
+    _sbReport('đổi tên nhân sự',e,{op:'update',table:'staff'});
+    throw new Error((e&&e.message||e)+(undo?' — CÒN '+undo+' bảng chưa trả lại được tên cũ, hãy báo lại để kiểm tra.':' (đã giữ nguyên tên cũ)'));
+  }
+  _renameStaffLocal(o,n);
+  try{ _sbAuditLog('update','staff',n,'Đổi tên nhân sự: '+o+' → '+n); }catch(e){}
+}
+function _renameStaffLocal(o,n){
+  const S=D.settings, sw=function(a){ return (a||[]).map(function(v){ return v===o?n:v; }); };
+  S.staffList=sw(S.staffList); if(S.contactListVN) S.contactListVN=sw(S.contactListVN);
+  if(S.staffProfiles && S.staffProfiles[o]){ S.staffProfiles[n]=S.staffProfiles[o]; delete S.staffProfiles[o]; }
+  Object.values(D.months||{}).forEach(function(m){ [...(m.projects||[]),...(m.projectsVN||[])].forEach(function(p){
+    ['mainStaff','mainStaffIntl','contact'].forEach(function(k){ if(p[k]===o) p[k]=n; });
+    (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){ if(r.staff===o) r.staff=n; if(r.ackBy===o) r.ackBy=n; }); });
+    (p.tlTasks||[]).forEach(function(t){ if(Array.isArray(t.staff)) t.staff=sw(t.staff); });
+    (p.otLog||[]).concat(p.records||[]).forEach(function(e){ if(e.staff===o) e.staff=n; });
+  }); });
+  Object.values(D.staffById||{}).forEach(function(z){ if(z && z.full_name===o) z.full_name=n; });
+  const M=window._sbStaffIdByName; if(M && M[o]){ M[n]=M[o]; delete M[o]; }
+  persistD();
 }
 async function saveStaffAssignment(name){
   // FIX QA (E2): chuyển phòng là thay đổi cơ cấu — chặn chế độ chỉ-xem và yêu cầu quyền quản lý.
@@ -15496,7 +15635,7 @@ function renderOrgChart(){
   }
   function orgEsc(s){return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;');}
   // KPI = hiệu suất tháng (tổng số mai) của tháng đang chọn
-  (function(){ const mid=D.activeMonth; const _sm=(D.months||{})[mid]||{projects:[],projectsVN:[]}; const _oiD=(typeof _staffOrgInfo==='function')?_staffOrgInfo():{}; const perf={}; [['jp',_sm.projects||[]],['vn',_sm.projectsVN||[]]].forEach(function(sv){ var side=sv[0]; (sv[1]||[]).forEach(function(p){ (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){ if(r&&r.staff&&_staffSideAllowed((_oiD[r.staff]||{}).deptName, side)){ perf[r.staff]=(perf[r.staff]||0)+(r.qty||0); } }); }); }); }); window._orgPerf=perf; window._orgPerfMax=Math.max(1, ...Object.values(perf)); })();
+  (function(){ const mid=D.activeMonth; const _sm=(D.months||{})[mid]||{projects:[],projectsVN:[]}; const _oiD=(typeof _staffOrgInfo==='function')?_staffOrgInfo():{}; const perf={}; [['jp',_sm.projects||[]],['vn',_sm.projectsVN||[]]].forEach(function(sv){ var side=sv[0]; (sv[1]||[]).forEach(function(p){ (p.groups||[]).forEach(function(g){ (g.rows||[]).forEach(function(r){ if(r&&r.staff&&_staffSideAllowed((_oiD[r.staff]||{}).deptName, side)){ perf[r.staff]=(perf[r.staff]||0)+_qtyOf(r,mid); } }); }); }); }); window._orgPerf=perf; window._orgPerfMax=Math.max(1, ...Object.values(perf)); })();
   people.forEach(buildNode);
   let tcount=0,hoverId=null,selectedId=null,curFam=null,treeP=null,clickTimer=null,lastT=0,lastIdD=null;
   function applySel(){ if(selectedId&&byId[selectedId]){ treeP=computeTree(selectedId); curFam=famOf(selectedId);} else { selectedId=null; treeP=null; curFam=null; } const h=root.querySelector('#orgHint'); if(h)h.textContent=selectedId?'● cây tổ chức · click nền để thoát':'▶ đang xoay'; }
@@ -15615,7 +15754,8 @@ function renderStaffPage() {
       (p.groups||[]).flatMap(g=>g.rows||[]).forEach(r=>{
         if(r.staff&&sd[r.staff]){
           if(!_staffSideAllowed((_oiC[r.staff]||{}).deptName, side)) return;
-          if(r.status==='new') sd[r.staff].n+=(r.qty||0); else sd[r.staff].r+=(r.qty||0);
+          if(_isDupRow(r,D.activeMonth)) return;
+          if(r.status==='new') sd[r.staff].n+=_qtyOf(r,D.activeMonth); else sd[r.staff].r+=_qtyOf(r,D.activeMonth);
           sd[r.staff].ot+=(r.ot||0);
           const nm=p.nameVN||p.nameJP||'?';
           if(!sd[r.staff].pjs.includes(nm)) sd[r.staff].pjs.push(nm);
@@ -16911,13 +17051,14 @@ function renderStaffDetailModalContent(s) {
   (D.settings.staffList||[]).forEach(function(n){ _allTotals[n] = 0; });
   pjs.forEach(function(p) {
     (p.groups||[]).flatMap(function(g){ return g.rows||[]; }).forEach(function(r) {
+      if (_isDupRow(r, mid)) return;
       if (r.staff === s) {
-        if (r.status==='new') v.n += (r.qty||0); else v.r += (r.qty||0);
+        if (r.status==='new') v.n += _qtyOf(r,mid); else v.r += _qtyOf(r,mid);
         v.ot += (r.ot||0);
         const nm = p.nameVN||p.nameJP||'?';
         if (!v.pjs.includes(nm)) v.pjs.push(nm);
       }
-      if (r.staff && _allTotals[r.staff] !== undefined) _allTotals[r.staff] += (r.qty||0);
+      if (r.staff && _allTotals[r.staff] !== undefined) _allTotals[r.staff] += _qtyOf(r,mid);
     });
     (p.otLog||[]).forEach(function(e){ if (e.staff === s) v.ot += (e.hours||0); });
   });
@@ -16967,7 +17108,7 @@ function renderStaffDetailModalContent(s) {
         ${prof.avatarUrl ? `<button onclick="deleteStaffAvatar('${x(s)}')" style="position:absolute; bottom:-4px; left:-4px; width:30px; height:30px; border-radius:50%; background:#fff; border:2px solid #fca5a5; display:flex; align-items:center; justify-content:center; cursor:pointer; font-size:13px; box-shadow:0 2px 4px rgba(0,0,0,0.15); color:#dc2626;" title="Xóa ảnh, trở về chữ cái">🗑</button>` : ''}
       </div>
       <div style="flex:1; min-width:0; padding-right:36px;">
-        <div style="font-size:22px; font-weight:600; color:#111827; margin-bottom:4px; word-break:break-word;">${x(s)}</div>
+        <div style="font-size:22px; font-weight:600; color:#111827; margin-bottom:4px; word-break:break-word;">${x(s)}${(_isAdmin() && !isManagementStyle(s)) ? ` <button class="staff-rename-btn" onclick="openRenameStaff('${x(s)}')" title="Đổi tên nhân sự (cập nhật ở mọi tháng, mọi bảng)" style="vertical-align:middle;margin-left:6px;padding:3px 9px;background:#EEEDFE;color:#3C3489;border:0.5px solid #CECBF6;border-radius:6px;font-size:11.5px;font-weight:600;cursor:pointer;font-family:inherit">✏ Sửa tên</button>` : ''}</div>
         <div title="Chức danh lấy từ ô 'Chức danh' trong Cập nhật phân công bên dưới"
           style="color:#6b7280; font-size:13px; font-style:${(_curTitle||_roleTxt)?'normal':'italic'}; margin-bottom:8px; line-height:1.3;">${(_curTitle||_roleTxt) ? x(_curTitle||_roleTxt) : 'Chức vụ chưa cập nhật'}</div>
         <div>
@@ -17018,7 +17159,7 @@ function renderStaffDetailModalContent(s) {
         <span>作成: <strong style="color:var(--new-tx)">${v.n}</strong> · 修正: <strong style="color:var(--rev-tx)">${v.r}</strong></span>
         <span>Tổng: <strong style="color:var(--navy)">${t}</strong> phối cảnh</span>
       </div>
-      ${(function(){ var tr=_staffMonthlyTotals(s,6); var vals=tr.map(x=>x.v); if(!vals.length||vals.every(v=>v===0)) return ''; return '<div style="margin-top:10px;padding-top:8px;border-top:0.5px dashed #e5e7eb"><div style="font-size:10px;color:#9ca3af;margin-bottom:2px;font-weight:600">📈 Xu hướng '+tr.length+' tháng (số mai)</div>'+_sparklineSvg(vals,perfColor,270,38)+'<div style="display:flex;justify-content:space-between;font-size:8px;color:#bbb;margin-top:1px">'+tr.map(x=>'<span>'+x.mid.slice(5)+'</span>').join('')+'</div></div>'; })()}
+      ${(function(){ var tr=_staffMonthlyTotals(s,6); var vals=tr.map(x=>x.v); if(!vals.length||vals.every(v=>v===0)) return ''; return '<div style="margin-top:10px;padding-top:8px;border-top:0.5px dashed #e5e7eb"><div style="font-size:10px;color:#9ca3af;margin-bottom:2px;font-weight:600">📈 Xu hướng '+tr.length+' tháng (số mai)</div>'+_sparklineSvg(vals,perfColor,640,52).replace('width="640" height="52"','width="100%"')+'<div style="display:flex;justify-content:space-between;font-size:8px;color:#bbb;margin-top:1px">'+tr.map(x=>'<span>'+x.mid.slice(5)+'</span>').join('')+'</div></div>'; })()}
     </div>
 
     <!-- 3 stats -->
@@ -18352,6 +18493,8 @@ function exportProjectReport(section) {
   // Trước đây thiếu _rowCountsIn -> dự án "tải từ lịch sử" cộng cả số mai tháng cũ (T12/2026: hạng mục 18, tổng 13).
   const _inMonth = r => !r.isCarryRef && !r.tentative && _rowCountsIn(r, D.activeMonth);
   let _idx=0, bodyRows='';
+  const _names=new Set(pjs.map(p=>p.nameVN||p.nameJP||'—'));
+  const _warn=_auditSoMai(D.activeMonth).filter(w=>_names.has(w.pj) || w.kind==='nham');
   const _otherM=[];   // số mai nằm trong dự án tháng này nhưng thuộc tháng khác -> KHÔNG cộng, ghi chú cuối báo cáo
   pjs.forEach(p=>{
     (p.groups||[]).filter(_gDeptOK).forEach(g=>(g.rows||[]).forEach(r=>{
@@ -18413,6 +18556,7 @@ function exportProjectReport(section) {
       <tbody>${bodyRows}</tbody>
     </table>`:`<p style="color:${MUT}">Không có dữ liệu</p>`}
     ${_otherM.length?`<div style="margin-top:10px;font-size:10px;line-height:1.6;color:${MUT}"><b>Không cộng vào ${ml}</b> (số mai được tạo ở tháng khác):<br>${_otherM.map(o=>`・${x(o.nm)}: 作成 ${o.n} ・ 修正 ${o.r} — ${x(monthLabel(o.mo))}`).join('<br>')}</div>`:''}
+    ${_warn.length?`<div class="no-print" style="margin-top:10px;padding:8px 10px;border:1px solid rgb(220,38,38);border-radius:6px;font-size:10.5px;line-height:1.7;color:rgb(153,27,27);background:rgb(254,242,242)"><b>⚠ Cần kiểm tra trước khi chốt số (${_warn.length})</b> <span style="font-weight:400">— chỉ hiện trên màn hình, không in ra</span><br>${_warn.map(w=>`・${x(w.pj)} · ${x(w.item)} · ${x(w.staff)} · ${w.status==='new'?'作成':'修正'} ${w.qty}${w.dateTo?' · hạn '+w.dateTo.slice(8,10)+'/'+w.dateTo.slice(5,7):''}: ${x(w.msg)}`).join('<br>')}</div>`:''}
     <div style="margin-top:14px;padding-top:8px;border-top:${CBr};display:flex;justify-content:space-between;font-size:9px;color:${MUT}">
       <span>Gendai Sougo Việt Nam — Performance Management Software</span>
       <span>${ml} | ${now}</span>
@@ -18507,7 +18651,7 @@ function printReport() {
   const w = window.open('','_blank','width=900,height=700');
   w.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Báo cáo Phối Cảnh Pro</title>
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:'Be Vietnam Pro',sans-serif;font-size:12px;color:#1a1a1a;background:#fff}@page{size:A4;margin:15mm}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style>
+    <style>.no-print{display:none!important}*{box-sizing:border-box;margin:0;padding:0}body{font-family:'Be Vietnam Pro',sans-serif;font-size:12px;color:#1a1a1a;background:#fff}@page{size:A4;margin:15mm}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}</style>
   </head><body>${body.innerHTML}</body></html>`);
   w.document.close(); setTimeout(()=>{ w.focus(); w.print(); }, 600);
 }

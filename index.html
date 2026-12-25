@@ -18334,13 +18334,23 @@ function exportProjectReport(section) {
   const NAVY='rgb(31,56,100)', INK='rgb(26,26,26)', MUT='rgb(120,128,140)';
   const NEWC='rgb(55,86,35)', REVC='rgb(127,96,0)';
   const CBr='1px solid rgb(190,196,205)', PBr='2px solid rgb(90,102,125)';
+  // Cột hạng mục PHẢI dùng cùng quy tắc với tổng (_rowCountFor): chỉ tính số mai TẠO trong tháng đang xem.
+  // Trước đây thiếu _rowCountsIn -> dự án "tải từ lịch sử" cộng cả số mai tháng cũ (T12/2026: hạng mục 18, tổng 13).
+  const _inMonth = r => !r.isCarryRef && !r.tentative && _rowCountsIn(r, D.activeMonth);
   let _idx=0, bodyRows='';
+  const _otherM=[];   // số mai nằm trong dự án tháng này nhưng thuộc tháng khác -> KHÔNG cộng, ghi chú cuối báo cáo
   pjs.forEach(p=>{
+    (p.groups||[]).filter(_gDeptOK).forEach(g=>(g.rows||[]).forEach(r=>{
+      if(r.isCarryRef || r.tentative || !(r.qty>0) || (r.status!=='new' && r.status!=='rev') || _rowCountsIn(r,D.activeMonth)) return;
+      const nm=(p.nameVN||p.nameJP||'—'); let o=_otherM.find(z=>z.nm===nm && z.mo===r.originMonth);
+      if(!o){ o={nm:nm, mo:r.originMonth, n:0, r:0}; _otherM.push(o); }
+      if(r.status==='new') o.n+=(+r.qty||0); else o.r+=(+r.qty||0);
+    }));
     const gl=(p.groups||[]).filter(_gDeptOK).map(g=>{
-      const gNew=(g.rows||[]).filter(r=>r.status==='new' && !r.isCarryRef && !r.tentative).reduce((s,r)=>s+(r.qty||0),0);
-      const gRev=(g.rows||[]).filter(r=>r.status==='rev' && !r.isCarryRef && !r.tentative).reduce((s,r)=>s+(r.qty||0),0);
+      const gNew=(g.rows||[]).filter(r=>r.status==='new' && _inMonth(r)).reduce((s,r)=>s+(r.qty||0),0);
+      const gRev=(g.rows||[]).filter(r=>r.status==='rev' && _inMonth(r)).reduce((s,r)=>s+(r.qty||0),0);
       let _ps='';
-      if(isIntl){ const pc={}; (g.rows||[]).forEach(r=>{ if(r.isCarryRef)return; const k=r.paperSize||''; if(k==='A1'||k==='A2'||k==='A3') pc[k]=(pc[k]||0)+(r.qty||0); }); const tags=['A1','A2','A3'].filter(k=>pc[k]).map(k=>k+':'+pc[k]).join(' '); if(tags) _ps=` <span style="font-size:9px;color:rgb(109,40,217)">(${tags})</span>`; }
+      if(isIntl){ const pc={}; (g.rows||[]).forEach(r=>{ if(!_inMonth(r))return; const k=r.paperSize||''; if(k==='A1'||k==='A2'||k==='A3') pc[k]=(pc[k]||0)+(r.qty||0); }); const tags=['A1','A2','A3'].filter(k=>pc[k]).map(k=>k+':'+pc[k]).join(' '); if(tags) _ps=` <span style="font-size:9px;color:rgb(109,40,217)">(${tags})</span>`; }
       return {name:(g.type||'—'), n:gNew, r:gRev, ps:_ps};
     }).filter(o=>o.n+o.r>0);
     const tn=_pn(p), tr2=_pr(p);
@@ -18388,6 +18398,7 @@ function exportProjectReport(section) {
       </tr></thead>
       <tbody>${bodyRows}</tbody>
     </table>`:`<p style="color:${MUT}">Không có dữ liệu</p>`}
+    ${_otherM.length?`<div style="margin-top:10px;font-size:10px;line-height:1.6;color:${MUT}"><b>Không cộng vào ${ml}</b> (số mai được tạo ở tháng khác):<br>${_otherM.map(o=>`・${x(o.nm)}: 作成 ${o.n} ・ 修正 ${o.r} — ${x(monthLabel(o.mo))}`).join('<br>')}</div>`:''}
     <div style="margin-top:14px;padding-top:8px;border-top:${CBr};display:flex;justify-content:space-between;font-size:9px;color:${MUT}">
       <span>Gendai Sougo Việt Nam — Performance Management Software</span>
       <span>${ml} | ${now}</span>
